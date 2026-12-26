@@ -244,6 +244,9 @@ impl App {
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
+        if !run.trial && !run.hands_off {
+            crate::install::keep_autostart();
+        }
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),

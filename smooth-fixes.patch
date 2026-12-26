@@ -1,8 +1,8 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 961cd7b..87ca573 100644
+index 961cd7b..7bd54e0 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -3,6 +3,19 @@
+@@ -3,6 +3,21 @@
  What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
  those who use Smooth: what they will notice, in plain words.
  
@@ -17,6 +17,8 @@ index 961cd7b..87ca573 100644
 +- Turning the volume down no longer ends mute.
 +- Addresses with a port, a question mark or capital letters open from search, and an e-mail address is no longer taken for a page.
 +- The right one-time code is found when there are several numbers in a text with accents.
++- Smooth still starts with Windows after its file was moved: open it once and it remembers where it is now. The switch in the settings
++  no longer says "on" when nothing would start.
 +- Old-style notifications of some programs in the background show whose they are.
 +
  ## 0.5.0
@@ -338,6 +340,20 @@ index cfe60ea..efd9500 100644
                  match (f, e.minutes) {
                      (Field::Todo, None) => {
                          self.st.todos.push(Todo { text: e.title, done: false, day });
+diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
+index 03b3c80..cfbe6c5 100644
+--- a/crates/shell/src/app.rs
++++ b/crates/shell/src/app.rs
+@@ -244,6 +244,9 @@ impl App {
+         st.screen = store::load(&file("screen.json"));
+         st.battery = power::battery();
+         st.claude_ready = crate::install::claude_ready();
++        if !run.trial && !run.hands_off {
++            crate::install::keep_autostart();
++        }
+         st.autostart = crate::install::autostart();
+         let to = Services {
+             audio: audio::start(link.post(Msg::Sound)),
 diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
 index 49d2a24..19d38e5 100644
 --- a/crates/shell/src/input.rs
@@ -360,6 +376,53 @@ index 49d2a24..19d38e5 100644
          if self.shown.panel.is_none() && self.shown.menu.is_none() {
              return;
          }
+diff --git a/crates/shell/src/install.rs b/crates/shell/src/install.rs
+index f4c5123..d32eaff 100644
+--- a/crates/shell/src/install.rs
++++ b/crates/shell/src/install.rs
+@@ -31,9 +31,20 @@ fn wrong(m: impl std::fmt::Display) -> Error {
+     Error::new(E_FAIL, m.to_string())
+ }
+ 
++/// Whether the program a command would start is still there. Windows says nothing when it is not.
++fn starts(command: &str) -> bool {
++    let there = |p: &str| Path::new(p).is_file();
++    there(&smooth_core::removal::split(command, there).0)
++}
+ pub fn autostart() -> bool {
+     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
++    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|c| starts(&c))
++}
++/// Somebody wanted Smooth to start with Windows and has moved it since. From now on that means this copy.
++pub fn keep_autostart() {
++    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|c| !starts(&c)) {
++        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
++    }
+ }
+ pub fn set_autostart(on: bool) -> Done {
+     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+@@ -276,3 +287,20 @@ pub fn claude_line() {
+     }
+     println!("{out}");
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn a_program_that_was_moved_does_not_start() {
++        let dir = std::env::temp_dir().join(format!("smooth start {}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let file = dir.join("smooth.exe");
++        std::fs::write(&file, b"x").unwrap();
++        let path = file.display().to_string();
++        assert!(starts(&format!("\"{path}\"")) && starts(&path));
++        std::fs::remove_file(&file).unwrap();
++        assert!(!starts(&format!("\"{path}\"")) && !starts(""));
++        let _ = std::fs::remove_dir(&dir);
++    }
++}
 diff --git a/crates/shell/src/state.rs b/crates/shell/src/state.rs
 index 4408018..77cea01 100644
 --- a/crates/shell/src/state.rs

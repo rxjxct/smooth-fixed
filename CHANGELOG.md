@@ -14,6 +14,8 @@ those who use Smooth: what they will notice, in plain words.
 - Turning the volume down no longer ends mute.
 - Addresses with a port, a question mark or capital letters open from search, and an e-mail address is no longer taken for a page.
 - The right one-time code is found when there are several numbers in a text with accents.
+- Smooth still starts with Windows after its file was moved: open it once and it remembers where it is now. The switch in the settings
+  no longer says "on" when nothing would start.
 - Old-style notifications of some programs in the background show whose they are.
 
 ## 0.5.0

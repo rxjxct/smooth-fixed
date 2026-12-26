@@ -7,7 +7,7 @@ checked by Smooth's author. The build is unsigned, so Windows may warn about it,
 
 - Try it without changing anything: `.\smooth-fixed.exe --try`
 - It was tested under Wine only, not on a real Windows 11 PC.
-- SHA-256: `2e64e7b84a0da7fb600e0ed26fb98109b8cba0a3594c5b5c9c52d1318c498c93`
+- SHA-256: `eace4d2d0f2743f645ea39267b9eb0e382fc37e06b70aecd9c23d7616ce0dc55`
 
 ## What was changed (26 December 2026)
 

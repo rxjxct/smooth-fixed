@@ -31,9 +31,20 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+/// Whether the program a command would start is still there. Windows says nothing when it is not.
+fn starts(command: &str) -> bool {
+    let there = |p: &str| Path::new(p).is_file();
+    there(&smooth_core::removal::split(command, there).0)
+}
 pub fn autostart() -> bool {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|c| starts(&c))
+}
+/// Somebody wanted Smooth to start with Windows and has moved it since. From now on that means this copy.
+pub fn keep_autostart() {
+    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|c| !starts(&c)) {
+        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
+    }
 }
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
@@ -275,4 +286,21 @@ pub fn claude_line() {
         out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
     }
     println!("{out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_program_that_was_moved_does_not_start() {
+        let dir = std::env::temp_dir().join(format!("smooth start {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("smooth.exe");
+        std::fs::write(&file, b"x").unwrap();
+        let path = file.display().to_string();
+        assert!(starts(&format!("\"{path}\"")) && starts(&path));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!starts(&format!("\"{path}\"")) && !starts(""));
+        let _ = std::fs::remove_dir(&dir);
+    }
 }
