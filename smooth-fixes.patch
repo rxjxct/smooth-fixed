@@ -1,0 +1,461 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 961cd7b..87ca573 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,6 +3,19 @@
+ What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
+ those who use Smooth: what they will notice, in plain words.
+ 
++## Next
++
++### Fixed
++
++- Letters typed with AltGr, such as ą and ć, no longer act as shortcuts. Typing ą used to select everything in the field and replace it.
++- Events you add yourself are announced on the bar before they start, like those of your calendars.
++- "Dentist today 3pm" goes to today, also while another day is open. "At 3 pm, tomorrow" is understood with its comma.
++- Repeating events that keep to some months, or whose week begins on another day than Monday, are shown on the right days.
++- Turning the volume down no longer ends mute.
++- Addresses with a port, a question mark or capital letters open from search, and an e-mail address is no longer taken for a page.
++- The right one-time code is found when there are several numbers in a text with accents.
++- Old-style notifications of some programs in the background show whose they are.
++
+ ## 0.5.0
+ 
+ ### New
+diff --git a/crates/core/src/codes.rs b/crates/core/src/codes.rs
+index 60f25f6..d7c0eb5 100644
+--- a/crates/core/src/codes.rs
++++ b/crates/core/src/codes.rs
+@@ -43,7 +43,7 @@ pub fn find(text: &str) -> Option<String> {
+     if !HINTS.iter().any(|h| low.contains(h)) {
+         return None;
+     }
+-    let hint_at = HINTS.iter().filter_map(|h| low.find(h)).min().unwrap_or(0);
++    let hint_at = HINTS.iter().filter_map(|h| low.find(h)).min().map_or(0, |at| low[..at].chars().count());
+     let bytes: Vec<char> = text.chars().collect();
+     let mut toks: Vec<(usize, String, bool)> = Vec::new();
+     let mut i = 0;
+@@ -86,6 +86,11 @@ mod tests {
+         assert_eq!(find("G-123456 is your Google verification code").as_deref(), Some("123456"));
+     }
+     #[test]
++    fn the_nearest_one_counts_letters() {
++        assert_eq!(find("Zażółć gęślą jaźń 482913, kod 717171 żółw").as_deref(), Some("717171"));
++        assert_eq!(find("ŻÓŁĆŻÓŁĆ 111111 kod 222222 333333").as_deref(), Some("222222"));
++    }
++    #[test]
+     fn ignores() {
+         for t in ["Meeting at 14:30 in room 204512", "Your code review is ready, 2026", "Kod rabatowy na zakupy za 199,99 zł", "Login from 192.168.1.10", "Order #123456 login to view"] {
+             assert_eq!(find(t), None, "{t}");
+diff --git a/crates/core/src/ics.rs b/crates/core/src/ics.rs
+index 98990c0..b378f95 100644
+--- a/crates/core/src/ics.rs
++++ b/crates/core/src/ics.rs
+@@ -27,7 +27,23 @@ struct Raw<'a> {
+ }
+ 
+ fn unescape(s: &str) -> String {
+-    s.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\").trim().to_string()
++    let mut out = String::with_capacity(s.len());
++    let mut rest = s.chars();
++    // In one go: the second half of an escaped backslash does not escape what follows it.
++    while let Some(c) = rest.next() {
++        match c {
++            '\\' => match rest.next() {
++                Some('n' | 'N') => out.push(' '),
++                Some(e @ (',' | ';' | '\\')) => out.push(e),
++                other => {
++                    out.push('\\');
++                    out.extend(other);
++                }
++            },
++            _ => out.push(c),
++        }
++    }
++    out.trim().to_string()
+ }
+ 
+ /// A line as name, parameters and value. A colon in quotes belongs to a parameter.
+@@ -255,6 +271,9 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
+     months.retain(|m| (1..=12).contains(m));
+     months.sort();
+     months.dedup();
++    let in_month = |d: Date| months.is_empty() || months.contains(&(d.m as i64));
++    // With weeks left out it matters on which day they begin.
++    let week = get("WKST").and_then(|v| names.iter().position(|m| *m == v)).unwrap_or(0) as i64;
+     let freq = get("FREQ").unwrap_or("");
+     // The days of these months that fit, each once and in order, before COUNT and UNTIL are applied.
+     let fitting = |months: &[Date]| -> Vec<Date> {
+@@ -291,22 +310,23 @@ fn repeat(rule: &str, start: i64, lo: i64, hi: i64, to_local: &dyn Fn(i64) -> i6
+             // A daily rule with weekdays keeps to them: "every weekday" is `FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR` in some programs.
+             "DAILY" => {
+                 let d = d0.add(k);
+-                if by.is_empty() || by.iter().any(|b| b.1 == d.weekday()) {
++                if in_month(d) && (by.is_empty() || by.iter().any(|b| b.1 == d.weekday())) {
+                     emit(d)
+                 } else {
+                     d.days() * DAY < hi
+                 }
+             }
+-            "WEEKLY" if by.is_empty() => emit(d0.add(7 * k)),
+             "WEEKLY" => {
+-                let mon = d0.week_start(true).add(7 * k);
+-                let mut days: Vec<usize> = by.iter().map(|b| b.1).collect();
++                let into = |weekday: usize| (weekday as i64 - week).rem_euclid(7);
++                let first = d0.add(7 * k - into(d0.weekday()));
++                let mut days: Vec<i64> = if by.is_empty() { vec![into(d0.weekday())] } else { by.iter().map(|b| into(b.1)).collect() };
+                 days.sort();
+-                days.into_iter().all(|w| emit(mon.add(w as i64)))
++                days.dedup();
++                first.days() * DAY < hi && days.into_iter().map(|n| first.add(n)).filter(|d| in_month(*d)).all(&mut emit)
+             }
+             "MONTHLY" => {
+                 let first = Date { d: 1, ..d0 }.add_months(k as i32);
+-                first.days() * DAY < hi && fitting(&[first]).into_iter().all(&mut emit)
++                first.days() * DAY < hi && (!in_month(first) || fitting(&[first]).into_iter().all(&mut emit))
+             }
+             // "The fourth Thursday of November". Time zones say in the same way when their clocks change.
+             "YEARLY" if !months.is_empty() => {
+@@ -476,6 +496,31 @@ mod tests {
+         }
+     }
+     #[test]
++    fn weeks_begin_where_the_rule_says() {
++        let days = |rule: &str| {
++            list(&format!("BEGIN:VEVENT\nSUMMARY:x\nDTSTART:20261206T090000\nRRULE:FREQ=WEEKLY;INTERVAL=2;{rule}\nEND:VEVENT"), Date::new(2026, 12, 1), 31).into_iter().map(|e| e.1).collect::<Vec<_>>()
++        };
++        // The 6th is a Sunday: the first day of its week over there, the last one here.
++        assert_eq!(days("WKST=SU;BYDAY=SU,TU"), ["2026-12-06 9:00", "2026-12-08 9:00", "2026-12-20 9:00", "2026-12-22 9:00"]);
++        assert_eq!(days("BYDAY=SU,TU"), ["2026-12-06 9:00", "2026-12-15 9:00", "2026-12-20 9:00", "2026-12-29 9:00"]);
++        assert_eq!(days("BYDAY=SU,SU;COUNT=2"), ["2026-12-06 9:00", "2026-12-20 9:00"], "each day once");
++    }
++    #[test]
++    fn only_in_some_months() {
++        let days = |start: &str, rule: &str, from: Date, n| {
++            list(&format!("BEGIN:VEVENT\nSUMMARY:x\nDTSTART:{start}T090000\nRRULE:{rule}\nEND:VEVENT"), from, n).into_iter().map(|e| e.1.split(' ').next().unwrap().to_string()).collect::<Vec<_>>()
++        };
++        assert_eq!(days("20261230", "FREQ=DAILY;BYMONTH=12", Date::new(2026, 12, 1), 90), ["2026-12-30", "2026-12-31"]);
++        assert_eq!(days("20261221", "FREQ=WEEKLY;BYMONTH=12", Date::new(2026, 12, 1), 90), ["2026-12-21", "2026-12-28"]);
++        assert_eq!(days("20261228", "FREQ=WEEKLY;BYDAY=MO,FR;BYMONTH=1", Date::new(2026, 12, 1), 45), ["2027-01-01", "2027-01-04", "2027-01-08", "2027-01-11"]);
++        assert_eq!(days("20261015", "FREQ=MONTHLY;BYMONTH=10,12", Date::new(2026, 10, 1), 400), ["2026-10-15", "2026-12-15", "2027-10-15"]);
++    }
++    #[test]
++    fn backslashes() {
++        assert_eq!(unescape(r"C:\\new\, old\nnext"), r"C:\new, old next");
++        assert_eq!(unescape("end\\"), "end\\");
++    }
++    #[test]
+     fn garbage_is_harmless() {
+         assert!(events("BEGIN:VEVENT\nDTSTART:2026\nDTSTART:ąąąąąąąąąąąą\nRRULE:FREQ=WEEKLY;BYDAY=X\nRRULE:FREQ=WEEKLY;BYDAY=€\nEND:VEVENT", Date::new(2026, 1, 1), Date::new(2026, 2, 1), &|x| x)
+             .is_empty());
+diff --git a/crates/core/src/quickadd.rs b/crates/core/src/quickadd.rs
+index a1f0b95..2ce65f5 100644
+--- a/crates/core/src/quickadd.rs
++++ b/crates/core/src/quickadd.rs
+@@ -4,7 +4,8 @@ use crate::date::Date;
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct Entry {
+     pub title: String,
+-    pub day: Date,
++    /// `None` when no day was named.
++    pub day: Option<Date>,
+     /// Minutes after midnight. `None` means a thing to do, not an appointment.
+     pub minutes: Option<i64>,
+ }
+@@ -43,7 +44,7 @@ fn time(tok: &str) -> Option<i64> {
+ }
+ 
+ pub fn parse(text: &str, today: Date) -> Option<Entry> {
+-    let mut day = today;
++    let mut day = None;
+     let mut minutes = None;
+     let mut words: Vec<&str> = Vec::new();
+     let toks: Vec<&str> = text.split_whitespace().collect();
+@@ -54,7 +55,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
+         i += 1;
+         if minutes.is_none() {
+             // "3 pm"
+-            if let Some(next) = toks.get(i).map(|t| t.to_lowercase()).filter(|t| t == "pm" || t == "am") {
++            if let Some(next) = toks.get(i).map(|t| t.trim_matches([',', ';', '.']).to_lowercase()).filter(|t| t == "pm" || t == "am") {
+                 if let Some(m) = time(&format!("{low}{next}")) {
+                     minutes = Some(m);
+                     i += 1;
+@@ -68,7 +69,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
+                 continue;
+             }
+         }
+-        if day == today {
++        if day.is_none() {
+             let hit = match low.as_str() {
+                 "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
+                 "tomorrow" | "jutro" => Some(today.add(1)),
+@@ -78,8 +79,8 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
+                     today.add(if ahead == 0 { 7 } else { ahead })
+                 }),
+             };
+-            if let Some(d) = hit {
+-                day = d;
++            if hit.is_some() {
++                day = hit;
+                 drop_joiner(&mut words);
+                 continue;
+             }
+@@ -103,7 +104,8 @@ pub fn duration(text: &str) -> Option<i64> {
+         return (1..=1440).contains(&m).then(|| m * 60);
+     }
+     if let Some((m, s)) = t.split_once(':') {
+-        let v = m.trim().parse::<i64>().ok()?.checked_mul(60)?.checked_add(s.trim().parse().ok()?)?;
++        let s = s.trim().parse::<u8>().ok().filter(|s| *s < 60)?;
++        let v = m.trim().parse::<u32>().ok()? as i64 * 60 + s as i64;
+         return (v > 0 && v <= DAY_MAX).then_some(v);
+     }
+     let (mut total, mut num) = (0i64, String::new());
+@@ -151,15 +153,19 @@ mod tests {
+     #[test]
+     fn understands() {
+         let t = Date::new(2026, 12, 24); // Thursday
+-        let p = |s: &str| parse(s, t).map(|e| (e.title, e.day, e.minutes));
++        let p = |s: &str| parse(s, t).map(|e| (e.title, e.day.unwrap_or(t), e.minutes));
+         assert_eq!(p("Dentist 3pm"), Some(("Dentist".into(), t, Some(900))));
+         assert_eq!(p("Dentist at 3 pm tomorrow"), Some(("Dentist".into(), t.add(1), Some(900))));
+         assert_eq!(p("Dentysta jutro o 15:30"), Some(("Dentysta".into(), t.add(1), Some(930))));
+         assert_eq!(p("Call Sam on Friday"), Some(("Call Sam".into(), t.add(1), None)));
+         assert_eq!(p("Obiad w czwartek 12.00"), Some(("Obiad".into(), t.add(7), Some(720))));
+         assert_eq!(p("Buy 2 tickets"), Some(("Buy 2 tickets".into(), t, None)));
++        assert_eq!(p("Dentist at 3 pm, tomorrow"), Some(("Dentist".into(), t.add(1), Some(900))));
+         assert_eq!(p("15:00"), None);
+         assert_eq!(p("  "), None);
++        // On the page of another day it matters whether today was named.
++        let day = |s: &str| parse(s, t).unwrap().day;
++        assert_eq!((day("Dentist 3pm"), day("Dentist today 3pm")), (None, Some(t)));
+     }
+     #[test]
+     fn durations() {
+@@ -179,6 +185,9 @@ mod tests {
+             ("0.5 h 10m", 2400),
+             ("1..5h", 0),
+             ("1.5", 0),
++            ("1:-30", 0),
++            ("-1:90", 0),
++            ("1:90", 0),
+         ] {
+             assert_eq!(duration(s).unwrap_or(0), v, "{s}");
+         }
+diff --git a/crates/core/src/search.rs b/crates/core/src/search.rs
+index 840c7c7..49871df 100644
+--- a/crates/core/src/search.rs
++++ b/crates/core/src/search.rs
+@@ -107,10 +107,16 @@ pub fn as_url(q: &str) -> Option<String> {
+     if q.contains(char::is_whitespace) {
+         return None;
+     }
+-    if q.starts_with("https://") || q.starts_with("http://") {
++    let low = q.to_ascii_lowercase();
++    if low.starts_with("https://") || low.starts_with("http://") {
+         return (q.len() > 10).then(|| q.to_string());
+     }
+-    let host = q.split('/').next()?;
++    let host = low.split(['/', '?', '#']).next()?;
++    let host = host.split_once(':').map_or(Some(host), |(h, port)| port.parse::<u16>().ok().map(|_| h))?;
++    // That is where a letter goes, not a page.
++    if host.contains('@') {
++        return None;
++    }
+     let tld = host.rsplit('.').next()?;
+     let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
+     (host.contains('.') && !host.starts_with('.') && known.contains(&tld)).then(|| format!("https://{q}"))
+@@ -140,6 +146,11 @@ mod tests {
+         assert_eq!(as_url("github.com/x").as_deref(), Some("https://github.com/x"));
+         assert_eq!(as_url("notes.txt"), None);
+         assert_eq!(as_url("hello world.com"), None);
++        assert_eq!(as_url("ola@example.com"), None, "nobody means to open that");
++        for q in ["example.com:8080/x", "example.com?a=b", "example.com#top", "Example.COM"] {
++            assert_eq!(as_url(q), Some(format!("https://{q}")));
++        }
++        assert_eq!(as_url("example.com:x"), None);
+         assert_eq!(shortcut("yt lo fi").unwrap().1, "https://www.youtube.com/results?search_query=lo%20fi");
+         assert_eq!(encode("zażółć"), "za%C5%BC%C3%B3%C5%82%C4%87");
+     }
+diff --git a/crates/platform/src/audio.rs b/crates/platform/src/audio.rs
+index 97ca145..0a899d0 100644
+--- a/crates/platform/src/audio.rs
++++ b/crates/platform/src/audio.rs
+@@ -186,7 +186,10 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
+                         let now = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+                         let x = ((now * 100.0).round() + *n as f32) / 100.0;
+                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
+-                        let _ = v.SetMute(x <= 0.001, std::ptr::null());
++                        // Quieter does not mean "let me hear it": only louder ends the silence.
++                        if x <= 0.001 || *n > 0 {
++                            let _ = v.SetMute(x <= 0.001, std::ptr::null());
++                        }
+                     }
+                     Cmd::ToggleMute => {
+                         let m = v.GetMute().is_ok_and(|m| m.as_bool());
+diff --git a/crates/platform/src/tray.rs b/crates/platform/src/tray.rs
+index b4a69c0..91f60c2 100644
+--- a/crates/platform/src/tray.rs
++++ b/crates/platform/src/tray.rs
+@@ -110,10 +110,16 @@ const MODIFY: u32 = 1;
+ const DELETE: u32 = 2;
+ const SETVERSION: u32 = 4;
+ 
++/// Which icon a request is about.
++fn find(list: &[Icon], r: &Request) -> Option<usize> {
++    let by_guid = r.flags & NIF_GUID.0 != 0 && r.guid != 0;
++    list.iter().position(|i| if by_guid { i.guid == r.guid } else { i.hwnd == r.hwnd && i.uid == r.uid })
++}
++
+ /// Apply a request. Returns whether the list changed, or `None` if there was no such icon.
+ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixels>) -> Option<bool> {
+     let by_guid = r.flags & NIF_GUID.0 != 0 && r.guid != 0;
+-    let at = list.iter().position(|i| if by_guid { i.guid == r.guid } else { i.hwnd == r.hwnd && i.uid == r.uid });
++    let at = find(list, r);
+     match r.what {
+         DELETE => at.map(|i| {
+             list.remove(i);
+@@ -219,7 +225,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
+                         None => ok = LRESULT(0),
+                     }
+                     if r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
+-                        events.push((host.post.clone(), Event::Balloon { hwnd: r.hwnd, title: r.title.clone(), body: r.info.clone() }));
++                        // The window may be left out here as well.
++                        let owner = find(&host.icons, &r).map_or(r.hwnd, |i| host.icons[i].hwnd);
++                        events.push((host.post.clone(), Event::Balloon { hwnd: owner, title: r.title.clone(), body: r.info.clone() }));
+                     }
+                 });
+                 for (p, e) in events {
+diff --git a/crates/shell/src/acts.rs b/crates/shell/src/acts.rs
+index cfe60ea..efd9500 100644
+--- a/crates/shell/src/acts.rs
++++ b/crates/shell/src/acts.rs
+@@ -514,7 +514,7 @@ impl App {
+                 let today = self.st.today();
+                 let Some(e) = quickadd::parse(&text, today) else { return };
+                 // On another day's page a day has to be named only to mean a different one.
+-                let day = if f == Field::Agenda && e.day == today { self.st.day } else { e.day };
++                let day = e.day.unwrap_or(if f == Field::Agenda { self.st.day } else { today });
+                 match (f, e.minutes) {
+                     (Field::Todo, None) => {
+                         self.st.todos.push(Todo { text: e.title, done: false, day });
+diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
+index 49d2a24..19d38e5 100644
+--- a/crates/shell/src/input.rs
++++ b/crates/shell/src/input.rs
+@@ -694,7 +694,7 @@ impl App {
+         self.st.drafts[&f].text != before
+     }
+     pub fn typed(&mut self, c: char) {
+-        if c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
++        if c.is_control() || win::ctrl() {
+             return;
+         }
+         if self.shown.menu.is_some() {
+@@ -728,7 +728,7 @@ impl App {
+ 
+     fn key_down(&mut self, k: u16) {
+         let k = VIRTUAL_KEY(k);
+-        let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
++        let (ctrl, shift) = (win::ctrl(), win::held(VK_SHIFT));
+         if self.shown.panel.is_none() && self.shown.menu.is_none() {
+             return;
+         }
+diff --git a/crates/shell/src/state.rs b/crates/shell/src/state.rs
+index 4408018..77cea01 100644
+--- a/crates/shell/src/state.rs
++++ b/crates/shell/src/state.rs
+@@ -328,7 +328,7 @@ pub enum Pill {
+     Code,
+     Timer,
+     Media,
+-    Next(usize),
++    Next,
+     Idle,
+ }
+ 
+@@ -595,8 +595,8 @@ impl State {
+             Pill::Timer
+         } else if self.track.as_ref().is_some_and(|t| t.playing) {
+             Pill::Media
+-        } else if let Some(i) = self.next_event() {
+-            Pill::Next(i)
++        } else if self.next_event().is_some() {
++            Pill::Next
+         } else if !self.busy_agents().is_empty() {
+             Pill::Agents
+         } else if self.track.is_some() {
+@@ -623,9 +623,12 @@ impl State {
+     pub fn alert(&self, t: &Task) -> bool {
+         t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
+     }
+-    /// An event starting within the hour.
+-    fn next_event(&self) -> Option<usize> {
+-        self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
++    /// The first event starting within the hour, own ones included: what it is and when.
++    pub fn next_event(&self) -> Option<(&str, i64)> {
++        let feeds = self.events.iter().filter(|e| !e.all_day).map(|e| (e.title.as_str(), e.start));
++        // Those without a time are kept at midnight and last all day.
++        let own = self.own.iter().filter(|e| smooth_core::date::minutes(e.start) != 0).map(|e| (e.title.as_str(), e.start));
++        feeds.chain(own).filter(|e| (self.now - 300..=self.now + 3600).contains(&e.1)).min_by_key(|e| e.1)
+     }
+     /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
+     pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+@@ -649,6 +652,19 @@ impl State {
+ mod tests {
+     use super::*;
+     #[test]
++    fn own_events_are_announced_too() {
++        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
++        let d = Date::new(2026, 12, 24);
++        let own = |title: &str, start| OwnEvent { title: title.into(), start };
++        st.now = d.at(23 * 60 + 30);
++        st.own = vec![own("Holiday", d.add(1).at(0)), own("Too late", d.add(1).at(45))];
++        assert_eq!(st.next_event(), None, "a whole day does not start at midnight");
++        st.own.push(own("Call the bank", d.at(23 * 60 + 50)));
++        assert_eq!(st.next_event(), Some(("Call the bank", d.at(23 * 60 + 50))));
++        st.events = vec![Event { title: "Standup".into(), place: String::new(), start: d.at(23 * 60 + 40), end: d.at(23 * 60 + 55), all_day: false }];
++        assert_eq!(st.next_event().map(|e| e.0), Some("Standup"), "whichever is first");
++    }
++    #[test]
+     fn a_second_screen_shows_what_is_on_it() {
+         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+         st.main = 1;
+diff --git a/crates/shell/src/views/bar.rs b/crates/shell/src/views/bar.rs
+index 5c7434e..a841e7d 100644
+--- a/crates/shell/src/views/bar.rs
++++ b/crates/shell/src/views/bar.rs
+@@ -712,14 +712,14 @@ fn pill(f: &mut Flow, st: &State) {
+             f.sized(&percent(v), "100%", 13.0, 600, c.text);
+             f.gap(16.0);
+         }
+-        Pill::Next(i) => {
+-            let e = &st.events[i];
+-            let min = (e.start - st.now + 59) / 60;
++        Pill::Next => {
++            let Some((title, start)) = st.next_event() else { return };
++            let min = (start - st.now + 59) / 60;
+             f.gap(16.0);
+             f.icon(g::CALENDAR, 15.0, c.accent);
+             f.gap(10.0);
+-            let w = f.sh.measure(&e.title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
+-            f.add(w, |ui, r| ui.text(&e.title, r, 13.0, 600, c.text));
++            let w = f.sh.measure(title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
++            f.add(w, |ui, r| ui.text(title, r, 13.0, 600, c.text));
+             f.gap(8.0);
+             f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.5, 400, c.dim);
+             f.gap(18.0);
+diff --git a/crates/shell/src/win.rs b/crates/shell/src/win.rs
+index 5e7697e..d07454b 100644
+--- a/crates/shell/src/win.rs
++++ b/crates/shell/src/win.rs
+@@ -331,6 +331,10 @@ pub fn focus(h: isize) {
+ pub fn held(k: VIRTUAL_KEY) -> bool {
+     unsafe { GetKeyState(k.0 as i32) < 0 }
+ }
++/// Is Ctrl held for a shortcut? AltGr is Ctrl and Alt together, and types letters: `ą` is AltGr+A, not Ctrl+A.
++pub fn ctrl() -> bool {
++    held(VK_CONTROL) && !held(VK_MENU)
++}
+ /// Tell the input method where the caret is, so its window opens next to it.
+ pub fn caret(h: isize, x: i32, y: i32, height: i32) {
+     use windows::Win32::UI::Input::Ime::*;
