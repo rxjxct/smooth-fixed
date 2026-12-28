@@ -32,10 +32,32 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
     order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
 }
 
+/// Apps that had no window and have one now.
+pub fn opened<'a>(before: &'a [Task], now: &'a [Task]) -> impl Iterator<Item = &'a Task> {
+    now.iter().filter(|t| !t.windows.is_empty() && !before.iter().any(|b| b.id == t.id && !b.windows.is_empty()))
+}
+
 /// The window of an app to bring forward when one of its messages is clicked: the one in use, or else the
 /// one that was used last. `windows` are front to back.
 pub fn to_show(windows: &[isize], active: isize) -> Option<isize> {
     windows.iter().find(|w| **w == active).or(windows.first()).copied()
+}
+
+/// Window `h` is in use now. `recent` are the windows by when they were used, the last one first.
+pub fn used(recent: &mut Vec<isize>, h: isize) {
+    if recent.first() != Some(&h) {
+        recent.retain(|w| *w != h);
+        recent.insert(0, h);
+    }
+}
+
+/// The windows for Alt+Tab, the last used first. Stacking alone does not tell: a window that stays on top, such as a
+/// video in a small window, is in front of the ones in use. `windows` are front to back, and those that were never used
+/// keep that order at the end.
+pub fn by_use(windows: &[isize], recent: &[isize]) -> Vec<isize> {
+    let mut out = windows.to_vec();
+    out.sort_by_key(|w| recent.iter().position(|r| r == w).unwrap_or(recent.len()));
+    out
 }
 
 /// What is left of `tasks` for a screen that shows only its own windows. `pins`: whether pinned apps stay without one.
@@ -47,6 +69,16 @@ pub fn only(tasks: &[Task], pins: bool, here: impl Fn(isize) -> bool) -> Vec<Tas
 /// Pins first and in their order, then the rest as it was. For when the pins become known after the open windows.
 pub fn pins_first(order: &mut [String], pins: &[String]) {
     order.sort_by_key(|id| pins.iter().position(|p| p == id).unwrap_or(pins.len()));
+}
+
+/// Whether a Start shortcut already lists a game found in a Steam library.
+pub fn same_steam_game(id: &str, name: &str, game_id: &str, game_name: &str) -> bool {
+    // The shortcut and the manifest can differ in punctuation or trailing spaces.
+    if id.starts_with("steam://rungameid/") {
+        id == game_id
+    } else {
+        name == game_name
+    }
 }
 
 /// Finds the installed app a window belongs to. `apps` are `(id, program behind the shortcut)`.
@@ -157,12 +189,68 @@ mod tests {
         t.iter().map(|t| t.id.as_str()).collect()
     }
     #[test]
+    fn steam_shortcuts_can_have_different_titles() {
+        let id = "steam://rungameid/10";
+        assert!(same_steam_game(id, "Game", id, "Game "));
+        assert!(same_steam_game(id, "Game Edition", id, "Game: Edition"));
+    }
+    #[test]
+    fn steam_games_can_share_a_title() {
+        assert!(!same_steam_game("steam://rungameid/10", "Game", "steam://rungameid/20", "Game"));
+    }
+    #[test]
+    fn shortcuts_without_a_steam_id_still_match_by_name() {
+        let id = "steam://rungameid/10";
+        assert!(same_steam_game("Shortcut", "Game", id, "Game"));
+        assert!(!same_steam_game("Shortcut", "Other", id, "Game"));
+    }
+    #[test]
     fn a_message_shows_the_window_in_use() {
         assert_eq!(to_show(&[], 7), None);
         assert_eq!(to_show(&[1, 2], 7), Some(1));
         // Already in front: that one stays, instead of the next one coming or it being put away.
         assert_eq!(to_show(&[1], 1), Some(1));
         assert_eq!(to_show(&[1, 2], 2), Some(2));
+    }
+    #[test]
+    fn a_window_on_top_does_not_take_the_place_of_the_last_used_one() {
+        let (video, browser, game, notes) = (1, 2, 3, 4);
+        let mut recent = vec![];
+        for h in [notes, game, browser] {
+            used(&mut recent, h);
+        }
+        // The video stays in front of everything, but nobody went to it.
+        assert_eq!(by_use(&[video, browser, game, notes], &recent), [browser, game, notes, video]);
+        // Back and forth between two windows.
+        used(&mut recent, game);
+        assert_eq!(by_use(&[video, game, browser, notes], &recent), [game, browser, notes, video]);
+        // Once it was clicked it counts like any other.
+        used(&mut recent, video);
+        used(&mut recent, game);
+        assert_eq!(by_use(&[video, game, browser, notes], &recent), [game, video, browser, notes]);
+    }
+    #[test]
+    fn windows_that_were_never_used_keep_their_order() {
+        assert_eq!(by_use(&[5, 6, 7], &[]), [5, 6, 7]);
+        // One that is not in the list, such as the desktop, or a window on another virtual desktop, changes nothing.
+        assert_eq!(by_use(&[5, 6, 7], &[9, 7]), [7, 5, 6]);
+        assert_eq!(by_use(&[], &[9]), [0; 0]);
+    }
+    #[test]
+    fn a_window_is_remembered_once() {
+        let mut recent = vec![];
+        for h in [1, 1, 2, 1] {
+            used(&mut recent, h);
+        }
+        assert_eq!(recent, [1, 2]);
+    }
+    #[test]
+    fn apps_that_were_opened() {
+        let t = |id: &str, windows: &[isize]| Task { id: id.into(), windows: windows.to_vec(), pinned: false };
+        let before = [t("a", &[]), t("b", &[1]), t("c", &[2])];
+        let now = [t("a", &[3]), t("b", &[1, 4]), t("c", &[]), t("d", &[5]), t("e", &[])];
+        assert_eq!(opened(&before, &now).map(|t| t.id.as_str()).collect::<String>(), "ad");
+        assert_eq!(opened(&now, &now).count(), 0);
     }
     #[test]
     fn pins_first_then_open_ones() {

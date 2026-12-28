@@ -29,6 +29,17 @@ pub struct Cx<'a> {
 }
 
 const TILE: f32 = 480.0;
+/// Where strip `i` begins and how high it is. It ends on a whole pixel, or two strips would share one,
+/// and what is translucent would show a line there.
+fn strip(i: i32, total: f32, k: f32) -> (f32, f32) {
+    let tile = tile(k);
+    let y = i as f32 * tile;
+    // A hair less than whole pixels, as layers round up.
+    (y, (tile - 0.01 / k).min(total - y).max(1.0))
+}
+fn tile(k: f32) -> f32 {
+    (TILE * k).round() / k
+}
 /// How much an icon grows right under the pointer.
 const GROWTH: f32 = 1.4;
 
@@ -82,9 +93,10 @@ impl Body {
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
-        let last = ((self.total / TILE).ceil() as i32 - 1).max(0);
-        let from = (((self.scroll - TILE * 0.5) / TILE).floor() as i32).clamp(0, last);
-        let to = (((self.scroll + self.area.h + TILE * 0.5) / TILE).floor() as i32).clamp(0, last);
+        let tile = tile(k);
+        let last = ((self.total / tile).ceil() as i32 - 1).max(0);
+        let from = (((self.scroll - tile * 0.5) / tile).floor() as i32).clamp(0, last);
+        let to = (((self.scroll + self.area.h + tile * 0.5) / tile).floor() as i32).clamp(0, last);
         let kids = self.scroller.Children()?;
         self.strips.retain(|i, l| {
             let keep = (from - !again as i32..=to + !again as i32).contains(i);
@@ -97,8 +109,7 @@ impl Body {
             if self.strips.contains_key(&i) && !again {
                 continue;
             }
-            let y = i as f32 * TILE;
-            let h = TILE.min(self.total - y).max(1.0);
+            let (y, h) = strip(i, self.total, k);
             let fresh = !self.strips.contains_key(&i);
             if fresh {
                 self.strips.insert(i, cx.gfx.layer()?);
@@ -247,6 +258,11 @@ pub struct Page {
     pub out: Out,
 }
 
+/// Live window pictures are drawn above our visuals, so a gliding ring would pass behind them.
+fn ring_spring(follow: Option<Spring>, has_thumbs: bool) -> Option<Spring> {
+    follow.filter(|_| !has_thumbs)
+}
+
 impl Page {
     fn new(cx: &Cx, glass: &Glass) -> Result<Page> {
         let c = &cx.gfx.compositor;
@@ -362,7 +378,8 @@ impl Page {
                     kids.InsertAtTop(&f.visual)?;
                     self.ring = Some(f);
                 }
-                self.ring.as_ref().unwrap().go(px(r, k), q * k, cx.motion.follow(), Duration::ZERO)?;
+                let spring = ring_spring(cx.motion.follow(), !self.out.thumbs.is_empty());
+                self.ring.as_ref().unwrap().go(px(r, k), q * k, spring, Duration::ZERO)?;
             }
             None => {
                 if let Some(f) = self.ring.take() {
@@ -873,5 +890,33 @@ impl Surface {
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
         self.old.iter().map(|o| o.1).chain(a).chain(b).min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn strips_meet_without_sharing_a_pixel() {
+        for screen in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
+            for size in [0.88, 1.0, 1.14, 1.3] {
+                let k: f32 = screen * size;
+                for i in 0..20 {
+                    let (y, h) = strip(i, 1e5, k);
+                    let next = strip(i + 1, 1e5, k).0;
+                    assert_eq!((y * k).round() + (h * k).ceil(), (next * k).round(), "strip {i} at {k}");
+                    assert!(((y * k) - (y * k).round()).abs() < 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ring_skips_glide_when_live_thumbnails_are_present() {
+        let s = Some(Spring::new(18.0, 0.9));
+        assert_eq!(ring_spring(s, false), s);
+        assert_eq!(ring_spring(s, true), None);
+        assert_eq!(ring_spring(None, false), None);
+        assert_eq!(ring_spring(None, true), None);
     }
 }

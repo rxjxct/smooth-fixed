@@ -56,6 +56,8 @@ pub fn watch(h: isize) {
 
 /// More than this is not something to keep a note of.
 const LONGEST: usize = 200_000;
+/// Nor are more files than this. A part of them would look like all, and long lists take Windows ever longer.
+const MOST_FILES: u32 = 2_000;
 /// The name under which programs leave a picture as a PNG file.
 const PNG: PCWSTR = w!("PNG");
 
@@ -82,10 +84,13 @@ unsafe fn copy(g: HGLOBAL) -> Option<Vec<u8>> {
     }
 }
 
+/// For pasting, so secrets are read too.
 pub fn read(owner: isize) -> Option<Clip> {
-    read_changed(owner, &mut 0)
+    let _open = Open::new(owner)?;
+    read_open()
 }
 
+/// For keeping, so secrets are left out.
 /// Several notifications may refer to the same clipboard contents. Check while
 /// open, before copying or decoding a potentially large bitmap. Zero is unknown.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
@@ -95,24 +100,33 @@ pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
         if sequence != 0 && sequence == *last {
             return None;
         }
+        if secret() {
+            return None;
+        }
         let clip = read_open()?;
         *last = GetClipboardSequenceNumber();
         Some(clip)
     }
 }
 
+fn has(format: u32) -> bool {
+    unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+}
+fn secret() -> bool {
+    let named = |name| Some(unsafe { RegisterClipboardFormatW(name) }).filter(|f| has(*f));
+    named(w!("ExcludeClipboardContentFromMonitorProcessing")).is_some()
+        || named(w!("Clipboard Viewer Ignore")).is_some()
+        || named(w!("CanIncludeInClipboardHistory")).and_then(bytes).is_some_and(|b| b.first() == Some(&0))
+        // A page cannot mark anything as secret, but Chrome, Edge and the like leave its address.
+        || named(w!("Chromium internal source URL")).and_then(bytes).is_some_and(|b| from_passwords(&b))
+}
+/// Whether an address is a page of Google Password Manager.
+fn from_passwords(url: &[u8]) -> bool {
+    url.starts_with(b"https://passwords.google.com/")
+}
+
 fn read_open() -> Option<Clip> {
     unsafe {
-        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
-        for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")] {
-            if has(RegisterClipboardFormatW(name)) {
-                return None;
-            }
-        }
-        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
-        if has(history) && bytes(history).is_some_and(|b| b.first() == Some(&0)) {
-            return None;
-        }
         if has(CF_HDROP.0 as u32) {
             let d = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
             return Some(Clip::Files(dropped(d))).filter(|c| *c != Clip::Files(vec![]));
@@ -132,10 +146,14 @@ fn read_open() -> Option<Clip> {
     }
 }
 
-/// Paths carried by a drag or a file copy.
+/// Paths carried by a drag or a file copy; none if there are too many.
 pub fn dropped(d: HDROP) -> Vec<String> {
     unsafe {
-        (0..DragQueryFileW(d, u32::MAX, None).min(500))
+        let n = DragQueryFileW(d, u32::MAX, None);
+        if n > MOST_FILES {
+            return vec![];
+        }
+        (0..n)
             .map(|i| {
                 let mut b = vec![0u16; DragQueryFileW(d, i, None) as usize + 1];
                 DragQueryFileW(d, i, Some(&mut b));
@@ -207,9 +225,25 @@ fn put(format: u32, data: &[u8]) -> bool {
     }
 }
 pub fn write(owner: isize, c: &Clip) -> bool {
+    write_as(owner, c, false)
+}
+/// The same for a login code or a password: it can be pasted, but Windows is asked not to keep it in its clipboard history
+/// or send it to other devices, and other programs that keep what is copied are asked to leave it out.
+pub fn write_secret(owner: isize, t: &str) -> bool {
+    write_as(owner, &Clip::Text(t.into()), true)
+}
+fn write_as(owner: isize, c: &Clip, secret: bool) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };
         let _ = EmptyClipboard();
+        if secret {
+            for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
+                // Better not copied than kept where nobody expects it.
+                if !put(RegisterClipboardFormatW(name), &0u32.to_le_bytes()) {
+                    return false;
+                }
+            }
+        }
         match c {
             Clip::Text(t) => put(CF_UNICODETEXT.0 as u32, &t.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
             Clip::Files(f) => {
@@ -234,6 +268,13 @@ pub fn write(owner: isize, c: &Clip) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn pages_with_passwords_are_told_apart() {
+        assert!(from_passwords(b"https://passwords.google.com/entry/1?x=2\0"));
+        for other in ["https://www.google.com/search?q=passwords.google.com", "https://passwords.google.com.example.com/", "https://example.com/https://passwords.google.com/", ""] {
+            assert!(!from_passwords(other.as_bytes()), "{other}");
+        }
+    }
+    #[test]
     fn transparent_pictures_lie_on_white() {
         // Clear, half red (premultiplied), solid blue, above a row of black.
         let top = [[0, 0, 0, 0], [0, 0, 128, 128], [255, 0, 0, 255]];
@@ -242,5 +283,26 @@ mod tests {
         let want = [[255, 255, 255, 255], [127, 127, 255, 255], [255, 0, 0, 255]];
         assert_eq!((back.w, back.h), (3, 2));
         assert_eq!(back.bgra, want.into_iter().chain([[0, 0, 0, 255]; 3]).flatten().collect::<Vec<u8>>());
+    }
+    #[test]
+    fn many_files_are_kept_whole_or_not_at_all() {
+        let kept = |n: u32| {
+            let paths: Vec<String> = (0..n).map(|i| format!(r"C:\Trip\{i}.jpg")).collect();
+            // DROPFILES, as in `write`.
+            let mut b = vec![0u8; 20];
+            b[0] = 20;
+            b[16] = 1;
+            b.extend(paths.iter().flat_map(|p| p.encode_utf16().chain([0])).chain([0]).flat_map(u16::to_le_bytes));
+            unsafe {
+                let g = GlobalAlloc(GMEM_FIXED, b.len()).unwrap();
+                std::ptr::copy_nonoverlapping(b.as_ptr(), g.0 as *mut u8, b.len());
+                let v = dropped(HDROP(g.0));
+                let _ = GlobalFree(Some(g));
+                (v == paths, v.len())
+            }
+        };
+        assert_eq!(kept(800), (true, 800));
+        assert_eq!(kept(MOST_FILES), (true, 2000));
+        assert_eq!(kept(MOST_FILES + 1), (false, 0));
     }
 }

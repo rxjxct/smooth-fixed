@@ -306,7 +306,8 @@ impl Glass {
         }
         Ok(())
     }
-    /// Put what has arrived where it belongs once more. A spring can get stuck on its way, and nothing tells.
+    /// Put what has arrived where it belongs once more. A spring that runs while the screen is off can get
+    /// stuck on its way, and nothing tells.
     pub fn settle(&self) -> Result<()> {
         let now = Instant::now();
         for (a, name) in self.values.borrow_mut().iter_mut().zip(NAMES) {
@@ -329,6 +330,10 @@ impl Glass {
         let [px, py, w, h, r] = [0, 1, 2, 3, 4].map(|i| v[i].target());
         let (ax, ay) = self.anchor.get();
         Shape { rect: rect(px - w * ax, py - h * ay, w, h), radius: r }
+    }
+    /// How long until nothing of it is more than a pixel from where it belongs.
+    pub fn left(&self, now: Instant) -> Duration {
+        self.values.borrow().iter().map(|v| v.left(now, 1.0)).max().unwrap_or_default()
     }
     pub fn settled(&self, now: Instant) -> bool {
         self.values.borrow().iter().all(|v| v.settled(now))
