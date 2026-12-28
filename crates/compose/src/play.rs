@@ -1,6 +1,6 @@
 //! What makes the bar feel alive: coming out from under the pointer, icons that give way and hop,
 //! light spreading from a click. All of it runs in the compositor. Sizes are physical pixels.
-use crate::glass::{fade, go, scale, single, span, ui_color, Glass};
+use crate::glass::{fade, go, put, scale, single, span, ui_color, Glass};
 use crate::{Bitmap, Gfx, Painter};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -26,6 +26,8 @@ pub struct Carrier {
     pub visual: ContainerVisual,
     /// From when on nothing of it can be seen.
     gone: Cell<Option<Instant>>,
+    /// From when on it lies where it belongs, unless it is away.
+    there: Cell<Option<Instant>>,
 }
 
 impl Carrier {
@@ -33,10 +35,11 @@ impl Carrier {
         let visual = gfx.compositor.CreateContainerVisual()?;
         visual.Children()?.InsertAtTop(&glass.root)?;
         glass.rest(&visual.cast()?)?;
-        Ok(Carrier { visual, gone: Cell::new(None) })
+        Ok(Carrier { visual, gone: Cell::new(None), there: Cell::new(None) })
     }
     /// Out of sight, at once.
     pub fn stow(&self) -> Result<()> {
+        self.there.set(None);
         self.gone.set(Some(Instant::now()));
         fade(&self.visual, None, 0.0, Duration::ZERO, Duration::ZERO)
     }
@@ -45,13 +48,31 @@ impl Carrier {
         let hidden = self.gone.take().is_some_and(|t| Instant::now() >= t);
         let start = |v| hidden.then_some(v);
         let after = if hidden { after } else { Duration::ZERO };
+        let way = on.map_or(Duration::ZERO, |s| Duration::from_secs_f32(s.settle(0.0005)));
+        self.there.set(Some(Instant::now() + after + way.max(time)));
         go(&self.visual, h!("Offset.X"), start(from.x), 0.0, on, after)?;
         go(&self.visual, h!("Offset.Y"), start(from.y), 0.0, on, after)?;
         scale(&self.visual, start(from.scale), 1.0, on, after)?;
         fade(&self.visual, start(0.0), 1.0, time, after)
     }
+    /// When it has come to rest; `None` while it is away.
+    pub fn there(&self) -> Option<Instant> {
+        self.there.get()
+    }
+    /// What has arrived is put where it belongs once more. A spring can get stuck on its way, one side of
+    /// it without the other, and nothing tells. Then an island stays narrow and beside its place.
+    pub fn settle(&self) -> Result<()> {
+        if self.there.get().is_none_or(|t| Instant::now() < t) {
+            return Ok(());
+        }
+        for (name, v) in [(h!("Offset.X"), 0.0), (h!("Offset.Y"), 0.0), (h!("Scale.X"), 1.0), (h!("Scale.Y"), 1.0), (h!("Opacity"), 1.0)] {
+            put(&self.visual, name, v)?;
+        }
+        Ok(())
+    }
     /// Go there and disappear.
     pub fn leave(&self, to: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
+        self.there.set(None);
         self.gone.set(Some(Instant::now() + after + time));
         go(&self.visual, h!("Offset.X"), None, to.x, on, after)?;
         go(&self.visual, h!("Offset.Y"), None, to.y, on, after)?;

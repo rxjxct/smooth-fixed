@@ -172,7 +172,12 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+    /// When to make sure that the islands have arrived, the next time last.
+    settle_at: Vec<Instant>,
 }
+
+/// How long after the islands should be there to look after them. The first moments after signing in are busy.
+const SETTLE: [Duration; 3] = [Duration::from_secs(12), Duration::from_secs(2), Duration::from_millis(50)];
 
 impl Overlay {
     pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<Overlay> {
@@ -230,6 +235,7 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
+            settle_at: vec![],
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -377,6 +383,7 @@ impl Overlay {
 
         if first {
             self.carry(st, motion, None, |i| self.side.shows(i).then_some(true));
+            self.settle_soon();
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
@@ -675,6 +682,20 @@ impl Overlay {
         longest + motion.popover()
     }
 
+    fn settle_soon(&mut self) {
+        let last = self.carriers.iter().filter_map(|c| c.1.there()).max();
+        self.settle_at = last.map_or(vec![], |t| SETTLE.iter().map(|d| t + *d).collect());
+    }
+    /// Nothing that has arrived may be left halfway.
+    pub fn settle(&self) {
+        for (_, c) in &self.carriers {
+            let _ = c.settle();
+        }
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten()) {
+            let _ = s.glass.settle();
+        }
+    }
+
     /// Step aside, or come back. `from`: where along the bar the pointer is, if it is on this screen.
     pub fn step_aside(&mut self, st: &State, motion: Motion, side: Side, from: Option<f32>) {
         let was = std::mem::replace(&mut self.side, side);
@@ -687,6 +708,7 @@ impl Overlay {
             self.alone = alone;
         }
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
+        self.settle_soon();
         if side == Side::Gone {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
             self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
@@ -842,6 +864,11 @@ impl Overlay {
             win::visible(self.show, false);
         }
         soon(self.hide_at);
+        if self.settle_at.last().is_some_and(|t| now >= *t) {
+            self.settle_at.pop();
+            self.settle();
+        }
+        soon(self.settle_at.last().copied());
         next
     }
     pub fn raise(&self) {

@@ -720,6 +720,9 @@ impl App {
                 self.screen_time();
                 self.visible = on;
                 self.dirty |= topic::CLOCK;
+                if on {
+                    self.after(Tick::Display, 1500);
+                }
             }
             Ev::Power => self.power(),
             Ev::Explorer => {
@@ -1158,6 +1161,7 @@ impl App {
             if self.gfx.recover() {
                 self.restyle();
             }
+            self.screens.iter().for_each(Overlay::settle);
             return;
         }
         self.start_over();
