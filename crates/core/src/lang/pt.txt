@@ -309,6 +309,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
 The pill still comes out for notifications, codes and the volume. = A pílula ainda aparece para notificações, códigos e volume.
 Islands = Ilhas
 Drag islands along the bar to arrange them. = Arraste as ilhas pela barra para organizá-las.
+Reset the layout = Redefinir a disposição
+Reset = Redefinir
 Magnify icons = Ampliar ícones
 Middle-click to close an app = Fechar aplicativo com o botão do meio
 Closes all its windows instead of opening a new one = Fecha todas as janelas dele em vez de abrir uma nova

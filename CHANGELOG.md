@@ -5,6 +5,11 @@ those who use Smooth: what they will notice, in plain words.
 
 ## Next
 
+### New
+
+- Islands stay where you drop them, anywhere along the bar. Near the middle, an edge or another island they snap into place. "Reset the
+  layout" under Settings → Bar puts them side by side again.
+
 ### Fixed
 
 - The bar no longer stays squeezed after the start, or after the screen was off.

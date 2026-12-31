@@ -306,6 +306,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
 The pill still comes out for notifications, codes and the volume. = A pirula így is előjön az értesítésekhez, kódokhoz és a hangerőhöz.
 Islands = Szigetek
 Drag islands along the bar to arrange them. = Húzd a szigeteket a sáv mentén a rendezéshez.
+Reset the layout = Elrendezés visszaállítása
+Reset = Visszaállítás
 Magnify icons = Ikonok nagyítása
 Middle-click to close an app = Alkalmazás bezárása középső kattintással
 Closes all its windows instead of opening a new one = Minden ablakát bezárja új megnyitása helyett

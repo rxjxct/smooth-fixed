@@ -185,6 +185,8 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// Where the middle of an island is on the screen, 0–1, once they have been dragged. Empty: all in a row.
+    pub places: BTreeMap<Island, f32>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -341,6 +343,7 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            places: BTreeMap::new(),
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -455,6 +458,8 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        self.bar.places.retain(|_, at| at.is_finite());
+        self.bar.places.values_mut().for_each(|at| *at = at.clamp(0.0, 1.0));
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -557,5 +562,14 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn places_of_islands_are_kept() {
+        let mut c = Config::default();
+        c.bar.places.insert(Island::ShowDesktop, 0.25);
+        c.bar.places.insert(Island::Pill, 0.5);
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()), c);
+        let c = Config::parse("[bar]\nplaces = { pill = 7.0, cpu = nan }");
+        assert_eq!(c.bar.places.into_iter().collect::<Vec<_>>(), [(Island::Pill, 1.0)]);
     }
 }

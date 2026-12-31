@@ -7,9 +7,9 @@ checked by Smooth's author. The build is unsigned, so Windows may warn about it,
 
 - Try it without changing anything: `.\smooth-fixed.exe --try`
 - It was tested under Wine only, not on a real Windows 11 PC.
-- SHA-256: `1557ff9ee1ca98ff8ab2c713b9fe01286dea45c2ab1cc132f8af9d625072c021`
+- SHA-256: `e2f90274cb4cd5d725685ee264cffea4530e87dbb783872f3ab6e92128b6359d`
 
-## What was changed (28 December 2026)
+## What was changed (31 December 2026)
 
 See "Next" in [CHANGELOG.md](CHANGELOG.md). [smooth-fixes.patch](smooth-fixes.patch) holds the changes to the code. They are made on
 top of version 0.6.1 (commit `7a1f2c9`) of the original, whose automatic GitHub workflows are left out here.

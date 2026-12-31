@@ -53,6 +53,77 @@ pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, w
     out
 }
 
+/// An island that somebody has put at a place of its own: `at` is where its middle should be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wish<K> {
+    pub kind: K,
+    pub w: f32,
+    pub at: f32,
+}
+
+/// Islands where the user has put them. Only those that would lie on each other step aside, and no further than they
+/// have to. The one that is `held` stays under the pointer, and the others make room for it.
+pub fn anywhere<K: Copy + PartialEq>(wishes: &[Wish<K>], held: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+    let mut all = wishes.to_vec();
+    all.sort_by(|a, b| a.at.total_cmp(&b.at));
+    // Without the widths of those before them they only have to be in order: who is not shares the middle of the two.
+    let (mut before, mut groups) = (0.0f64, Vec::<(f64, f64, usize)>::new());
+    for w in &all {
+        let mut g = (w.at as f64 - w.w as f64 / 2.0 - before, if held == Some(w.kind) { 1e6 } else { 1.0 }, 1);
+        while let Some(last) = groups.pop_if(|l| l.0 > g.0) {
+            g = ((last.0 * last.1 + g.0 * g.1) / (last.1 + g.1), last.1 + g.1, last.2 + g.2);
+        }
+        groups.push(g);
+        before += (w.w + gap) as f64;
+    }
+    let far = (width - margin - (before as f32 - gap)).max(margin);
+    let starts = groups.iter().flat_map(|g| std::iter::repeat_n((g.0 as f32).clamp(margin, far).round(), g.2));
+    let mut before = 0.0;
+    let mut out = Vec::with_capacity(all.len());
+    for (w, x) in all.iter().zip(starts) {
+        out.push(Placed { kind: w.kind, x: x + before, w: w.w });
+        before += w.w + gap;
+    }
+    out
+}
+
+/// Like `grow`, for islands with places of their own: it opens over its middle, and only who is in the way moves.
+pub fn grow_over<K: Copy + PartialEq>(all: &[Placed<K>], who: K, w: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+    let Some(at) = all.iter().position(|p| p.kind == who) else { return all.to_vec() };
+    let old = all[at];
+    let new = Placed { x: (old.x + (old.w - w) / 2.0).round().clamp(margin, (width - margin - w).max(margin)), w, ..old };
+    let mut out = vec![new];
+    let mut edge = new.x;
+    for p in all[..at].iter().rev() {
+        let x = p.x.min(edge - gap - p.w);
+        if x < margin {
+            break;
+        }
+        out.insert(0, Placed { x, ..*p });
+        edge = x;
+    }
+    let mut edge = new.x + new.w;
+    for p in &all[at + 1..] {
+        let x = p.x.max(edge + gap);
+        if x + p.w > width - margin {
+            break;
+        }
+        out.push(Placed { x, ..*p });
+        edge = x + p.w;
+    }
+    out
+}
+
+/// Where the middle of a dragged island goes: under the pointer, but close to the middle of the screen, to an edge or to
+/// a neighbour it goes right there.
+pub fn snap<K>(x: f32, w: f32, others: &[Placed<K>], width: f32, gap: f32, margin: f32) -> f32 {
+    const NEAR: f32 = 7.0;
+    let (first, last) = (margin + w / 2.0, (width - margin - w / 2.0).max(margin + w / 2.0));
+    let beside = others.iter().flat_map(|p| [p.x - gap - w / 2.0, p.x + p.w + gap + w / 2.0]);
+    let place = beside.chain([width / 2.0, first, last]).filter(|p| (p - x).abs() <= NEAR).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()));
+    place.unwrap_or(x).clamp(first, last)
+}
+
 /// How many apps fit. With overflow one slot goes to the "more" button.
 pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
     let slots = ((room - pad) / slot).floor().max(1.0) as usize;
@@ -182,5 +253,66 @@ mod tests {
         assert_eq!(b, (400, 420, 1120, 660));
         assert!(b.2 < 1920 && b.3 < 1080);
         assert_eq!(input_bounds(&[(-40, 1030, 2000, 1120, 18)], 1920, 1080), (0, 1030, 1920, 50));
+    }
+    fn wish(kind: char, w: f32, at: f32) -> Wish<char> {
+        Wish { kind, w, at }
+    }
+    fn middles(p: &[Placed<char>]) -> Vec<(char, f32)> {
+        p.iter().map(|p| (p.kind, p.x + p.w / 2.0)).collect()
+    }
+    #[test]
+    fn islands_stay_where_they_are_put() {
+        let all = [wish('c', 100.0, 1500.0), wish('a', 100.0, 90.0), wish('b', 200.0, 700.0)];
+        assert_eq!(middles(&anywhere(&all, None, 1920.0, 8.0, 8.0)), [('a', 90.0), ('b', 700.0), ('c', 1500.0)]);
+        // One that becomes wider pushes only its neighbour, and both give way.
+        let all = [wish('a', 100.0, 90.0), wish('b', 200.0, 700.0), wish('c', 100.0, 800.0)];
+        let p = anywhere(&all, None, 1920.0, 8.0, 8.0);
+        assert_eq!(p[0].x, 40.0);
+        assert_eq!(p[1].x + p[1].w + 8.0, p[2].x);
+        assert!(p[1].x < 600.0 && p[2].x > 750.0, "{p:?}");
+    }
+    #[test]
+    fn others_make_room_for_the_one_that_is_held() {
+        let all = [wish('a', 100.0, 500.0), wish('b', 200.0, 560.0)];
+        let p = anywhere(&all, Some('b'), 1920.0, 8.0, 8.0);
+        assert_eq!((p[1].kind, p[1].x), ('b', 460.0));
+        assert_eq!(p[0].x + 108.0, 460.0);
+        // Past the middle of the other one it is on the other side.
+        let p = anywhere(&[all[0], wish('b', 200.0, 499.0)], Some('b'), 1920.0, 8.0, 8.0);
+        assert_eq!(p.iter().map(|p| p.kind).collect::<String>(), "ba");
+    }
+    #[test]
+    fn whatever_is_wished_for_fits_and_never_overlaps() {
+        let mut n = 7u32;
+        let mut some = |of: u32| {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((n >> 8) % of) as f32
+        };
+        for _ in 0..3000 {
+            let all: Vec<_> = "abcdef".chars().map(|k| wish(k, 40.0 + some(200), some(2600) - 300.0)).collect();
+            let held = (some(2) == 0.0).then_some('c');
+            let p = anywhere(&all, held, 1500.0, 8.0, 8.0);
+            assert_eq!(p.len(), 6);
+            assert!(p[0].x >= 8.0 && p[5].x + p[5].w <= 1492.5, "{p:?}");
+            assert!(p.windows(2).all(|w| w[0].x + w[0].w + 7.99 <= w[1].x), "{p:?}");
+            // What was let go stays there.
+            let again: Vec<_> = p.iter().map(|p| wish(p.kind, p.w, p.x + p.w / 2.0)).collect();
+            let q = anywhere(&again, None, 1500.0, 8.0, 8.0);
+            assert!(p.iter().zip(&q).all(|(a, b)| a.kind == b.kind && (a.x - b.x).abs() <= 1.0), "{p:?} {q:?}");
+        }
+    }
+    #[test]
+    fn a_panel_moves_only_who_is_in_its_way() {
+        let all = anywhere(&[wish('a', 100.0, 90.0), wish('p', 200.0, 700.0), wish('b', 100.0, 900.0), wish('c', 100.0, 1500.0)], None, 1920.0, 8.0, 8.0);
+        let p = grow_over(&all, 'p', 460.0, 1920.0, 8.0, 8.0);
+        assert_eq!(middles(&p), [('a', 90.0), ('p', 700.0), ('b', 988.0), ('c', 1500.0)]);
+        let p = grow_over(&all, 'a', 400.0, 1920.0, 8.0, 8.0);
+        assert_eq!((p[0].x, p[1]), (8.0, all[1]), "it stays on the screen");
+    }
+    #[test]
+    fn places_nearby_attract() {
+        let all = [Placed { kind: 'a', x: 300.0, w: 100.0 }];
+        let at = |x: f32| snap(x, 50.0, &all, 1920.0, 8.0, 8.0);
+        assert_eq!([at(956.0), at(438.0), at(262.0), at(3.0), at(5000.0), at(700.0)], [960.0, 433.0, 267.0, 33.0, 1887.0, 700.0]);
     }
 }

@@ -38,7 +38,7 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
-    Island(Island),
+    Island(Island, isize),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -138,13 +138,13 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
                         self.squeeze(n, Slot::Bar(i), false);
                         self.feel(n, Slot::Bar(i), place, None);
-                        self.grab = Grab::Island(i);
+                        self.grab = Grab::Island(i, h);
                         self.drag_island(n, i, x);
                     }
                     (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
@@ -172,7 +172,7 @@ impl App {
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
-            Grab::Island(i) => {
+            Grab::Island(i, _) => {
                 let i = *i;
                 self.drag_island(n, i, x);
             }
@@ -475,10 +475,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
-            Grab::Island(..) => {
-                self.shown.held = None;
-                self.dirty |= topic::VIEW;
-            }
+            Grab::Island(_, win) => self.drop_island(win),
             Grab::Window => self.drop_window(),
             _ => {}
         }
@@ -503,10 +500,7 @@ impl App {
                     self.drop_app(n, &id);
                 }
             }
-            Grab::Island(..) => {
-                self.shown.held = None;
-                self.dirty |= topic::VIEW;
-            }
+            Grab::Island(_, win) => self.drop_island(win),
             Grab::Window => {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
@@ -590,17 +584,16 @@ impl App {
         }
     }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
+        let x = crate::layout::drag(&self.st, &self.gfx.shared, self.screens[n].ctx, i, x);
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
-        order.retain(|o| *o != i);
-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
-        order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
-        }
+    }
+    /// It stays where it was let go.
+    fn drop_island(&mut self, win: isize) {
+        self.dirty |= topic::VIEW;
+        let (Some(held), Some(n)) = (self.shown.held.take(), self.index(win)) else { return };
+        let (places, order) = crate::layout::drop(&self.st, &self.gfx.shared, self.screens[n].ctx, held);
+        self.set(|c| (c.bar.places, c.bar.order) = (places, order));
     }
 
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {

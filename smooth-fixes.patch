@@ -1,12 +1,17 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 366ad64..16aa41c 100644
+index 366ad64..fe38321 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -3,6 +3,17 @@
+@@ -3,6 +3,22 @@
  What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
  those who use Smooth: what they will notice, in plain words.
  
 +## Next
++
++### New
++
++- Islands stay where you drop them, anywhere along the bar. Near the middle, an edge or another island they snap into place. "Reset the
++  layout" under Settings → Bar puts them side by side again.
 +
 +### Fixed
 +
@@ -100,6 +105,50 @@ index b50416c..ef20d1f 100644
 +        assert_eq!(find("ŻÓŁĆŻÓŁĆ 111111 kod 222222 333333").as_deref(), Some("222222"));
 +    }
  }
+diff --git a/crates/core/src/config.rs b/crates/core/src/config.rs
+index a8e1a50..ea302ad 100644
+--- a/crates/core/src/config.rs
++++ b/crates/core/src/config.rs
+@@ -185,6 +185,8 @@ pub struct Look {
+ pub struct Bar {
+     pub edge: Edge,
+     pub order: Vec<Island>,
++    /// Where the middle of an island is on the screen, 0–1, once they have been dragged. Empty: all in a row.
++    pub places: BTreeMap<Island, f32>,
+     pub all_screens: bool,
+     /// Only with a bar on every screen.
+     pub apps_on: AppsOn,
+@@ -341,6 +343,7 @@ impl Default for Bar {
+         Self {
+             edge: Edge::Bottom,
+             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
++            places: BTreeMap::new(),
+             all_screens: true,
+             apps_on: AppsOn::Everywhere,
+             floating_panels: false,
+@@ -455,6 +458,8 @@ impl Config {
+                 self.bar.order.insert(at.min(self.bar.order.len()), must);
+             }
+         }
++        self.bar.places.retain(|_, at| at.is_finite());
++        self.bar.places.values_mut().for_each(|at| *at = at.clamp(0.0, 1.0));
+         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
+@@ -558,4 +563,13 @@ mod tests {
+         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+     }
++    #[test]
++    fn places_of_islands_are_kept() {
++        let mut c = Config::default();
++        c.bar.places.insert(Island::ShowDesktop, 0.25);
++        c.bar.places.insert(Island::Pill, 0.5);
++        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()), c);
++        let c = Config::parse("[bar]\nplaces = { pill = 7.0, cpu = nan }");
++        assert_eq!(c.bar.places.into_iter().collect::<Vec<_>>(), [(Island::Pill, 1.0)]);
++    }
+ }
 diff --git a/crates/core/src/ics.rs b/crates/core/src/ics.rs
 index 4eff1d4..38e1e3e 100644
 --- a/crates/core/src/ics.rs
@@ -132,6 +181,349 @@ index 4eff1d4..38e1e3e 100644
 +    fn backslashes() {
 +        assert_eq!(unescape(r"C:\\new\, old\nnext"), r"C:\new, old next");
 +        assert_eq!(unescape("end\\"), "end\\");
++    }
+ }
+diff --git a/crates/core/src/lang/cs.txt b/crates/core/src/lang/cs.txt
+index dbdec1d..3b92948 100644
+--- a/crates/core/src/lang/cs.txt
++++ b/crates/core/src/lang/cs.txt
+@@ -306,6 +306,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = Pilulka se dál vysouvá pro oznámení, kódy a hlasitost.
+ Islands = Ostrůvky
+ Drag islands along the bar to arrange them. = Přetahováním ostrůvků po liště je uspořádáte.
++Reset the layout = Obnovit rozvržení
++Reset = Obnovit
+ Magnify icons = Zvětšovat ikony při najetí
+ Middle-click to close an app = Zavřít aplikaci prostředním tlačítkem
+ Closes all its windows instead of opening a new one = Zavře všechna její okna místo otevření nového
+diff --git a/crates/core/src/lang/de.txt b/crates/core/src/lang/de.txt
+index bf964f3..da29602 100644
+--- a/crates/core/src/lang/de.txt
++++ b/crates/core/src/lang/de.txt
+@@ -306,6 +306,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = Die Pille erscheint weiterhin für Meldungen, Codes und Lautstärke.
+ Islands = Inseln
+ Drag islands along the bar to arrange them. = Ziehe Inseln entlang der Leiste, um sie anzuordnen.
++Reset the layout = Anordnung zurücksetzen
++Reset = Zurücksetzen
+ Magnify icons = Symbole vergrößern
+ Middle-click to close an app = App mit Mittelklick schließen
+ Closes all its windows instead of opening a new one = Schließt alle ihre Fenster, statt ein neues zu öffnen
+diff --git a/crates/core/src/lang/es.txt b/crates/core/src/lang/es.txt
+index db0d6ff..923ff93 100644
+--- a/crates/core/src/lang/es.txt
++++ b/crates/core/src/lang/es.txt
+@@ -308,6 +308,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = La píldora sigue saliendo para notificaciones, códigos y volumen.
+ Islands = Islas
+ Drag islands along the bar to arrange them. = Arrastra las islas a lo largo de la barra para ordenarlas.
++Reset the layout = Restablecer la disposición
++Reset = Restablecer
+ Magnify icons = Ampliar iconos
+ Middle-click to close an app = Clic central para cerrar una aplicación
+ Closes all its windows instead of opening a new one = Cierra todas sus ventanas en lugar de abrir una nueva
+diff --git a/crates/core/src/lang/fr.txt b/crates/core/src/lang/fr.txt
+index d7524bc..3183002 100644
+--- a/crates/core/src/lang/fr.txt
++++ b/crates/core/src/lang/fr.txt
+@@ -306,6 +306,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = La pilule réapparaît pour les notifications, les codes et le volume.
+ Islands = Îlots
+ Drag islands along the bar to arrange them. = Faites glisser les îlots sur la barre pour les organiser.
++Reset the layout = Réinitialiser la disposition
++Reset = Réinitialiser
+ Magnify icons = Agrandir les icônes
+ Middle-click to close an app = Clic molette pour fermer une app
+ Closes all its windows instead of opening a new one = Ferme toutes ses fenêtres au lieu d'en ouvrir une nouvelle
+diff --git a/crates/core/src/lang/hu.txt b/crates/core/src/lang/hu.txt
+index fa76242..024f2a8 100644
+--- a/crates/core/src/lang/hu.txt
++++ b/crates/core/src/lang/hu.txt
+@@ -306,6 +306,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = A pirula így is előjön az értesítésekhez, kódokhoz és a hangerőhöz.
+ Islands = Szigetek
+ Drag islands along the bar to arrange them. = Húzd a szigeteket a sáv mentén a rendezéshez.
++Reset the layout = Elrendezés visszaállítása
++Reset = Visszaállítás
+ Magnify icons = Ikonok nagyítása
+ Middle-click to close an app = Alkalmazás bezárása középső kattintással
+ Closes all its windows instead of opening a new one = Minden ablakát bezárja új megnyitása helyett
+diff --git a/crates/core/src/lang/it.txt b/crates/core/src/lang/it.txt
+index 6d78569..95c12f0 100644
+--- a/crates/core/src/lang/it.txt
++++ b/crates/core/src/lang/it.txt
+@@ -305,6 +305,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = La pillola compare comunque per notifiche, codici e volume.
+ Islands = Isole
+ Drag islands along the bar to arrange them. = Trascina le isole lungo la barra per ordinarle.
++Reset the layout = Ripristina la disposizione
++Reset = Ripristina
+ Magnify icons = Ingrandisci icone
+ Middle-click to close an app = Clic centrale per chiudere un'app
+ Closes all its windows instead of opening a new one = Chiude tutte le sue finestre invece di aprirne una nuova
+diff --git a/crates/core/src/lang/ja.txt b/crates/core/src/lang/ja.txt
+index bc5945a..b5f6260 100644
+--- a/crates/core/src/lang/ja.txt
++++ b/crates/core/src/lang/ja.txt
+@@ -308,6 +308,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = 通知、コード、音量のときはピルだけ出てきます。
+ Islands = アイランド
+ Drag islands along the bar to arrange them. = アイランドはバーの上でドラッグして並べ替えられます。
++Reset the layout = 配置をリセット
++Reset = リセット
+ Magnify icons = アイコンを拡大する
+ Middle-click to close an app = 中クリックでアプリを閉じる
+ Closes all its windows instead of opening a new one = 新しいウィンドウを開く代わりに、すべてのウィンドウを閉じる
+diff --git a/crates/core/src/lang/ko.txt b/crates/core/src/lang/ko.txt
+index fc2a1a8..378ceb6 100644
+--- a/crates/core/src/lang/ko.txt
++++ b/crates/core/src/lang/ko.txt
+@@ -307,6 +307,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = 알림, 코드, 볼륨을 표시할 때는 캡슐이 나타납니다.
+ Islands = 섬
+ Drag islands along the bar to arrange them. = 바에서 섬을 끌어 순서를 바꾸세요.
++Reset the layout = 배치 초기화
++Reset = 초기화
+ Magnify icons = 아이콘 확대
+ Middle-click to close an app = 가운데 버튼으로 클릭해 앱 닫기
+ Closes all its windows instead of opening a new one = 새 창을 여는 대신 앱의 모든 창을 닫습니다.
+diff --git a/crates/core/src/lang/pl.txt b/crates/core/src/lang/pl.txt
+index d1d7a64..7353b10 100644
+--- a/crates/core/src/lang/pl.txt
++++ b/crates/core/src/lang/pl.txt
+@@ -305,6 +305,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = Pigułka i tak wysuwa się przy powiadomieniach, kodach i zmianie głośności.
+ Islands = Wyspy
+ Drag islands along the bar to arrange them. = Przeciągaj wyspy wzdłuż paska, żeby je ułożyć.
++Reset the layout = Przywróć układ
++Reset = Przywróć
+ Magnify icons = Powiększaj ikony
+ Middle-click to close an app = Zamykaj aplikację środkowym przyciskiem myszy
+ Closes all its windows instead of opening a new one = Zamyka wszystkie jej okna zamiast otwierać nowe
+diff --git a/crates/core/src/lang/pt.txt b/crates/core/src/lang/pt.txt
+index 6ce1aa2..0935d6f 100644
+--- a/crates/core/src/lang/pt.txt
++++ b/crates/core/src/lang/pt.txt
+@@ -309,6 +309,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = A pílula ainda aparece para notificações, códigos e volume.
+ Islands = Ilhas
+ Drag islands along the bar to arrange them. = Arraste as ilhas pela barra para organizá-las.
++Reset the layout = Redefinir a disposição
++Reset = Redefinir
+ Magnify icons = Ampliar ícones
+ Middle-click to close an app = Fechar aplicativo com o botão do meio
+ Closes all its windows instead of opening a new one = Fecha todas as janelas dele em vez de abrir uma nova
+diff --git a/crates/core/src/lang/ru.txt b/crates/core/src/lang/ru.txt
+index f7f3710..2ef8bee 100644
+--- a/crates/core/src/lang/ru.txt
++++ b/crates/core/src/lang/ru.txt
+@@ -305,6 +305,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = Капсула появляется для уведомлений, кодов и громкости
+ Islands = Островки
+ Drag islands along the bar to arrange them. = Перетаскивайте островки вдоль панели, чтобы изменить порядок
++Reset the layout = Сбросить расположение
++Reset = Сбросить
+ Magnify icons = Увеличивать значки
+ Middle-click to close an app = Закрывать средней кнопкой мыши
+ Closes all its windows instead of opening a new one = Закрывает все окна вместо открытия нового
+diff --git a/crates/core/src/lang/tr.txt b/crates/core/src/lang/tr.txt
+index e5f1460..f856422 100644
+--- a/crates/core/src/lang/tr.txt
++++ b/crates/core/src/lang/tr.txt
+@@ -308,6 +308,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = Bildirimler, kodlar ve ses düzeyi için kapsül görünmeye devam eder.
+ Islands = Adalar
+ Drag islands along the bar to arrange them. = Adaları sıralamak için çubuk üzerinde sürükleyin.
++Reset the layout = Düzeni sıfırla
++Reset = Sıfırla
+ Magnify icons = Simgeleri büyüt
+ Middle-click to close an app = Orta tıkla uygulamayı kapat
+ Closes all its windows instead of opening a new one = Yeni pencere açmak yerine tüm pencerelerini kapatır
+diff --git a/crates/core/src/lang/vi.txt b/crates/core/src/lang/vi.txt
+index 223ae6d..0180aea 100644
+--- a/crates/core/src/lang/vi.txt
++++ b/crates/core/src/lang/vi.txt
+@@ -309,6 +309,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = Nút trung tâm vẫn hiện thông báo, mã đăng nhập và âm lượng.
+ Islands = Tiện ích
+ Drag islands along the bar to arrange them. = Kéo các tiện ích dọc thanh ứng dụng để sắp xếp.
++Reset the layout = Đặt lại bố cục
++Reset = Đặt lại
+ Magnify icons = Phóng to biểu tượng
+ Middle-click to close an app = Nhấp chuột giữa để đóng ứng dụng
+ Closes all its windows instead of opening a new one = Đóng tất cả các cửa sổ của nó thay vì mở một cửa sổ mới
+diff --git a/crates/core/src/lang/zh-cn.txt b/crates/core/src/lang/zh-cn.txt
+index a1386a5..d964403 100644
+--- a/crates/core/src/lang/zh-cn.txt
++++ b/crates/core/src/lang/zh-cn.txt
+@@ -308,6 +308,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = 收到通知、验证码或调整音量时，胶囊仍会出现。
+ Islands = 任务栏组件
+ Drag islands along the bar to arrange them. = 在任务栏上拖动组件即可调整顺序。
++Reset the layout = 重置布局
++Reset = 重置
+ Magnify icons = 放大图标
+ Middle-click to close an app = 中键点击关闭应用
+ Closes all its windows instead of opening a new one = 关闭该应用的所有窗口
+diff --git a/crates/core/src/lang/zh-tw.txt b/crates/core/src/lang/zh-tw.txt
+index b97f6bd..476ffd0 100644
+--- a/crates/core/src/lang/zh-tw.txt
++++ b/crates/core/src/lang/zh-tw.txt
+@@ -308,6 +308,8 @@ The bar leaves while a window reaches it. The pill still comes out for notificat
+ The pill still comes out for notifications, codes and the volume. = 有通知、驗證碼或調整音量時，膠囊列仍會出現。
+ Islands = 區塊
+ Drag islands along the bar to arrange them. = 在工具列上拖曳區塊即可調整順序。
++Reset the layout = 重設版面配置
++Reset = 重設
+ Magnify icons = 放大圖示
+ Middle-click to close an app = 按滑鼠中鍵關閉應用程式
+ Closes all its windows instead of opening a new one = 關閉該應用程式的所有視窗，而不是開啟新視窗
+diff --git a/crates/core/src/layout.rs b/crates/core/src/layout.rs
+index 15a3991..ed2a734 100644
+--- a/crates/core/src/layout.rs
++++ b/crates/core/src/layout.rs
+@@ -53,6 +53,77 @@ pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, w
+     out
+ }
+ 
++/// An island that somebody has put at a place of its own: `at` is where its middle should be.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Wish<K> {
++    pub kind: K,
++    pub w: f32,
++    pub at: f32,
++}
++
++/// Islands where the user has put them. Only those that would lie on each other step aside, and no further than they
++/// have to. The one that is `held` stays under the pointer, and the others make room for it.
++pub fn anywhere<K: Copy + PartialEq>(wishes: &[Wish<K>], held: Option<K>, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
++    let mut all = wishes.to_vec();
++    all.sort_by(|a, b| a.at.total_cmp(&b.at));
++    // Without the widths of those before them they only have to be in order: who is not shares the middle of the two.
++    let (mut before, mut groups) = (0.0f64, Vec::<(f64, f64, usize)>::new());
++    for w in &all {
++        let mut g = (w.at as f64 - w.w as f64 / 2.0 - before, if held == Some(w.kind) { 1e6 } else { 1.0 }, 1);
++        while let Some(last) = groups.pop_if(|l| l.0 > g.0) {
++            g = ((last.0 * last.1 + g.0 * g.1) / (last.1 + g.1), last.1 + g.1, last.2 + g.2);
++        }
++        groups.push(g);
++        before += (w.w + gap) as f64;
++    }
++    let far = (width - margin - (before as f32 - gap)).max(margin);
++    let starts = groups.iter().flat_map(|g| std::iter::repeat_n((g.0 as f32).clamp(margin, far).round(), g.2));
++    let mut before = 0.0;
++    let mut out = Vec::with_capacity(all.len());
++    for (w, x) in all.iter().zip(starts) {
++        out.push(Placed { kind: w.kind, x: x + before, w: w.w });
++        before += w.w + gap;
++    }
++    out
++}
++
++/// Like `grow`, for islands with places of their own: it opens over its middle, and only who is in the way moves.
++pub fn grow_over<K: Copy + PartialEq>(all: &[Placed<K>], who: K, w: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
++    let Some(at) = all.iter().position(|p| p.kind == who) else { return all.to_vec() };
++    let old = all[at];
++    let new = Placed { x: (old.x + (old.w - w) / 2.0).round().clamp(margin, (width - margin - w).max(margin)), w, ..old };
++    let mut out = vec![new];
++    let mut edge = new.x;
++    for p in all[..at].iter().rev() {
++        let x = p.x.min(edge - gap - p.w);
++        if x < margin {
++            break;
++        }
++        out.insert(0, Placed { x, ..*p });
++        edge = x;
++    }
++    let mut edge = new.x + new.w;
++    for p in &all[at + 1..] {
++        let x = p.x.max(edge + gap);
++        if x + p.w > width - margin {
++            break;
++        }
++        out.push(Placed { x, ..*p });
++        edge = x + p.w;
++    }
++    out
++}
++
++/// Where the middle of a dragged island goes: under the pointer, but close to the middle of the screen, to an edge or to
++/// a neighbour it goes right there.
++pub fn snap<K>(x: f32, w: f32, others: &[Placed<K>], width: f32, gap: f32, margin: f32) -> f32 {
++    const NEAR: f32 = 7.0;
++    let (first, last) = (margin + w / 2.0, (width - margin - w / 2.0).max(margin + w / 2.0));
++    let beside = others.iter().flat_map(|p| [p.x - gap - w / 2.0, p.x + p.w + gap + w / 2.0]);
++    let place = beside.chain([width / 2.0, first, last]).filter(|p| (p - x).abs() <= NEAR).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()));
++    place.unwrap_or(x).clamp(first, last)
++}
++
+ /// How many apps fit. With overflow one slot goes to the "more" button.
+ pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
+     let slots = ((room - pad) / slot).floor().max(1.0) as usize;
+@@ -183,4 +254,65 @@ mod tests {
+         assert!(b.2 < 1920 && b.3 < 1080);
+         assert_eq!(input_bounds(&[(-40, 1030, 2000, 1120, 18)], 1920, 1080), (0, 1030, 1920, 50));
+     }
++    fn wish(kind: char, w: f32, at: f32) -> Wish<char> {
++        Wish { kind, w, at }
++    }
++    fn middles(p: &[Placed<char>]) -> Vec<(char, f32)> {
++        p.iter().map(|p| (p.kind, p.x + p.w / 2.0)).collect()
++    }
++    #[test]
++    fn islands_stay_where_they_are_put() {
++        let all = [wish('c', 100.0, 1500.0), wish('a', 100.0, 90.0), wish('b', 200.0, 700.0)];
++        assert_eq!(middles(&anywhere(&all, None, 1920.0, 8.0, 8.0)), [('a', 90.0), ('b', 700.0), ('c', 1500.0)]);
++        // One that becomes wider pushes only its neighbour, and both give way.
++        let all = [wish('a', 100.0, 90.0), wish('b', 200.0, 700.0), wish('c', 100.0, 800.0)];
++        let p = anywhere(&all, None, 1920.0, 8.0, 8.0);
++        assert_eq!(p[0].x, 40.0);
++        assert_eq!(p[1].x + p[1].w + 8.0, p[2].x);
++        assert!(p[1].x < 600.0 && p[2].x > 750.0, "{p:?}");
++    }
++    #[test]
++    fn others_make_room_for_the_one_that_is_held() {
++        let all = [wish('a', 100.0, 500.0), wish('b', 200.0, 560.0)];
++        let p = anywhere(&all, Some('b'), 1920.0, 8.0, 8.0);
++        assert_eq!((p[1].kind, p[1].x), ('b', 460.0));
++        assert_eq!(p[0].x + 108.0, 460.0);
++        // Past the middle of the other one it is on the other side.
++        let p = anywhere(&[all[0], wish('b', 200.0, 499.0)], Some('b'), 1920.0, 8.0, 8.0);
++        assert_eq!(p.iter().map(|p| p.kind).collect::<String>(), "ba");
++    }
++    #[test]
++    fn whatever_is_wished_for_fits_and_never_overlaps() {
++        let mut n = 7u32;
++        let mut some = |of: u32| {
++            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
++            ((n >> 8) % of) as f32
++        };
++        for _ in 0..3000 {
++            let all: Vec<_> = "abcdef".chars().map(|k| wish(k, 40.0 + some(200), some(2600) - 300.0)).collect();
++            let held = (some(2) == 0.0).then_some('c');
++            let p = anywhere(&all, held, 1500.0, 8.0, 8.0);
++            assert_eq!(p.len(), 6);
++            assert!(p[0].x >= 8.0 && p[5].x + p[5].w <= 1492.5, "{p:?}");
++            assert!(p.windows(2).all(|w| w[0].x + w[0].w + 7.99 <= w[1].x), "{p:?}");
++            // What was let go stays there.
++            let again: Vec<_> = p.iter().map(|p| wish(p.kind, p.w, p.x + p.w / 2.0)).collect();
++            let q = anywhere(&again, None, 1500.0, 8.0, 8.0);
++            assert!(p.iter().zip(&q).all(|(a, b)| a.kind == b.kind && (a.x - b.x).abs() <= 1.0), "{p:?} {q:?}");
++        }
++    }
++    #[test]
++    fn a_panel_moves_only_who_is_in_its_way() {
++        let all = anywhere(&[wish('a', 100.0, 90.0), wish('p', 200.0, 700.0), wish('b', 100.0, 900.0), wish('c', 100.0, 1500.0)], None, 1920.0, 8.0, 8.0);
++        let p = grow_over(&all, 'p', 460.0, 1920.0, 8.0, 8.0);
++        assert_eq!(middles(&p), [('a', 90.0), ('p', 700.0), ('b', 988.0), ('c', 1500.0)]);
++        let p = grow_over(&all, 'a', 400.0, 1920.0, 8.0, 8.0);
++        assert_eq!((p[0].x, p[1]), (8.0, all[1]), "it stays on the screen");
++    }
++    #[test]
++    fn places_nearby_attract() {
++        let all = [Placed { kind: 'a', x: 300.0, w: 100.0 }];
++        let at = |x: f32| snap(x, 50.0, &all, 1920.0, 8.0, 8.0);
++        assert_eq!([at(956.0), at(438.0), at(262.0), at(3.0), at(5000.0), at(700.0)], [960.0, 433.0, 267.0, 33.0, 1887.0, 700.0]);
 +    }
  }
 diff --git a/crates/core/src/quickadd.rs b/crates/core/src/quickadd.rs
@@ -216,10 +608,94 @@ index b18acda..4bff10c 100644
          let to = Services {
              audio: audio::start(link.post(Msg::Sound)),
 diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
-index 92b61b2..6c3bcc1 100644
+index 92b61b2..e8e065e 100644
 --- a/crates/shell/src/input.rs
 +++ b/crates/shell/src/input.rs
-@@ -753,7 +753,7 @@ impl App {
+@@ -38,7 +38,7 @@ pub enum Grab {
+     Text(Field, Slot),
+     /// An app being moved along the bar.
+     App(String, isize),
+-    Island(Island),
++    Island(Island, isize),
+     /// A window hanging on the pointer by its picture.
+     Window,
+ }
+@@ -138,13 +138,13 @@ impl App {
+                         self.grab = Grab::App(key, h);
+                         self.drag_app(n, x);
+                     }
+-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
++                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.shown.panel.is_none() => {
+                         let i = *i;
+                         let place = *place;
+                         self.hide_tip();
+                         self.squeeze(n, Slot::Bar(i), false);
+                         self.feel(n, Slot::Bar(i), place, None);
+-                        self.grab = Grab::Island(i);
++                        self.grab = Grab::Island(i, h);
+                         self.drag_island(n, i, x);
+                     }
+                     (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
+@@ -172,7 +172,7 @@ impl App {
+                 self.place_caret(n, slot, f, x, true);
+             }
+             Grab::App(..) => self.drag_app(n, x),
+-            Grab::Island(i) => {
++            Grab::Island(i, _) => {
+                 let i = *i;
+                 self.drag_island(n, i, x);
+             }
+@@ -475,10 +475,7 @@ impl App {
+             }
+             Grab::Slide(s, ..) => self.slide_end(&s),
+             Grab::App(id, _) => self.drop_app(n, &id),
+-            Grab::Island(..) => {
+-                self.shown.held = None;
+-                self.dirty |= topic::VIEW;
+-            }
++            Grab::Island(_, win) => self.drop_island(win),
+             Grab::Window => self.drop_window(),
+             _ => {}
+         }
+@@ -503,10 +500,7 @@ impl App {
+                     self.drop_app(n, &id);
+                 }
+             }
+-            Grab::Island(..) => {
+-                self.shown.held = None;
+-                self.dirty |= topic::VIEW;
+-            }
++            Grab::Island(_, win) => self.drop_island(win),
+             Grab::Window => {
+                 self.shown.cargo = None;
+                 self.dirty |= topic::VIEW;
+@@ -590,17 +584,16 @@ impl App {
+         }
+     }
+     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
++        let x = crate::layout::drag(&self.st, &self.gfx.shared, self.screens[n].ctx, i, x);
+         self.shown.held = Some((i, x));
+         self.dirty |= topic::VIEW;
+-        // The first island to the right of the pointer comes after it.
+-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+-        let mut order = self.st.cfg.bar.order.clone();
+-        order.retain(|o| *o != i);
+-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
+-        order.insert(at, i);
+-        if order != self.st.cfg.bar.order {
+-            self.set(|c| c.bar.order = order);
+-        }
++    }
++    /// It stays where it was let go.
++    fn drop_island(&mut self, win: isize) {
++        self.dirty |= topic::VIEW;
++        let (Some(held), Some(n)) = (self.shown.held.take(), self.index(win)) else { return };
++        let (places, order) = crate::layout::drop(&self.st, &self.gfx.shared, self.screens[n].ctx, held);
++        self.set(|c| (c.bar.places, c.bar.order) = (places, order));
+     }
+ 
+     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
+@@ -753,7 +746,7 @@ impl App {
          }
      }
      pub fn typed(&mut self, c: char) {
@@ -228,7 +704,7 @@ index 92b61b2..6c3bcc1 100644
              return;
          }
          if self.shown.menu.is_some() {
-@@ -791,7 +791,7 @@ impl App {
+@@ -791,7 +784,7 @@ impl App {
          if self.composing() {
              return;
          }
@@ -290,8 +766,148 @@ index 2014b57..ec28c42 100644
 +        let _ = std::fs::remove_dir(&dir);
 +    }
  }
+diff --git a/crates/shell/src/layout.rs b/crates/shell/src/layout.rs
+index 4fb5aad..44a0142 100644
+--- a/crates/shell/src/layout.rs
++++ b/crates/shell/src/layout.rs
+@@ -4,9 +4,10 @@ use crate::ui::Ctx;
+ use crate::views::bar;
+ use smooth_compose::painter::Shared;
+ use smooth_core::config::{Edge, Island};
+-use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
++use smooth_core::layout::{anywhere, fit_apps, grow, grow_over, row, snap, Item, Placed, Wish};
+ use smooth_core::{rect, Rect};
+ use std::cmp::Ordering;
++use std::collections::BTreeMap;
+ 
+ pub const GAP: f32 = 8.0;
+ pub const MARGIN: f32 = 8.0;
+@@ -16,6 +17,10 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
+ /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
+ /// `grown`: an island that has turned into a panel of that size; the others make room for it.
+ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
++    with_held(st, sh, ctx, grown, None)
++}
++/// The same while one of them is dragged along the bar, with its middle at a place.
++pub fn with_held(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>, held: Option<(Island, f32)>) -> Vec<(Island, Rect)> {
+     let order = &st.cfg.bar.order;
+     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
+     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+@@ -38,6 +43,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
+         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
+     }
++    let all = items.clone();
+     // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
+     let corner = items.pop_if(|i| i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
+     let mut placed = row(&items, ctx.w, GAP);
+@@ -49,7 +55,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+         }
+         room
+     });
+-    if let Some((i, s)) = grown {
++    let free = held.is_some() || !st.cfg.bar.places.is_empty();
++    if free {
++        let row: Vec<_> = placed.iter().chain(&corner).copied().collect();
++        placed = anywhere(&wishes(&st.cfg.bar.places, &all, &row, held, ctx.w), held.map(|h| h.0), ctx.w, GAP, MARGIN);
++        if let Some((i, s)) = grown {
++            placed = grow_over(&placed, i, s.0, ctx.w, GAP, MARGIN);
++        }
++    } else if let Some((i, s)) = grown {
+         // A panel stays over its island, and one from the side opens away from the pill.
+         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
+         let hold = match at.cmp(&mid) {
+@@ -60,7 +73,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+         placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+     }
+     // Like everything next to a panel, it leaves when there is no room for both.
+-    placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
++    placed.extend(corner.filter(|c| !free && placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
+     let bottom = st.cfg.bar.edge == Edge::Bottom;
+     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
+     let place = |p: Placed<Island>| {
+@@ -76,6 +89,40 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
+     placed.into_iter().map(place).collect()
+ }
+ 
++/// Where each of them wants to be. Who has no place yet keeps the one in the `row`, or follows the one before.
++fn wishes(places: &BTreeMap<Island, f32>, all: &[Item<Island>], row: &[Placed<Island>], held: Option<(Island, f32)>, width: f32) -> Vec<Wish<Island>> {
++    let mut out: Vec<Wish<Island>> = vec![];
++    for i in all {
++        let in_row = row.iter().find(|p| p.kind == i.kind).map_or(width / 2.0, |p| p.x + p.w / 2.0);
++        let at = match (held, places.get(&i.kind), out.last()) {
++            (Some((k, x)), ..) if k == i.kind => x,
++            (_, Some(at), _) => at * width,
++            (_, None, Some(last)) if !places.is_empty() && i.kind != Island::ShowDesktop => last.at + (last.w + i.w) / 2.0 + GAP,
++            _ => in_row,
++        };
++        out.push(Wish { kind: i.kind, w: i.w, at });
++    }
++    out
++}
++/// Where the middle of an island goes that is dragged to `x`.
++pub fn drag(st: &State, sh: &Shared, mut ctx: Ctx, i: Island, x: f32) -> f32 {
++    let all = islands(st, sh, &mut ctx, None);
++    let w = all.iter().find(|p| p.0 == i).map_or(0.0, |p| p.1.w);
++    let others: Vec<_> = all.iter().filter(|p| p.0 != i).map(|(kind, r)| Placed { kind: *kind, x: r.x, w: r.w }).collect();
++    snap(x, w, &others, ctx.w, GAP, MARGIN)
++}
++/// It was let go there: from now on every island on this screen has a place of its own. The order follows, for the keyboard.
++pub fn drop(st: &State, sh: &Shared, mut ctx: Ctx, held: (Island, f32)) -> (BTreeMap<Island, f32>, Vec<Island>) {
++    let all = with_held(st, sh, &mut ctx, None, Some(held));
++    let (mut places, mut order) = (st.cfg.bar.places.clone(), st.cfg.bar.order.clone());
++    places.extend(all.iter().map(|(i, r)| (*i, r.cx() / ctx.w)));
++    let mut next = all.iter().map(|p| p.0);
++    for o in order.iter_mut().filter(|o| all.iter().any(|p| p.0 == **o)) {
++        *o = next.next().unwrap_or(*o);
++    }
++    (places, order)
++}
++
+ /// Keep the whole row clear, even when a notification makes the pill taller.
+ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
+     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
+@@ -249,4 +296,38 @@ mod tests {
+             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h);
+         }
+     }
++    #[test]
++    fn an_island_stays_where_it_is_dropped() {
++        let sh = shared();
++        let (mut ctx, mut st) = screen(1920.0, 1080.0);
++        let row = islands(&st, &sh, &mut ctx, None);
++        let place = |v: &[(Island, Rect)], i: Island| v.iter().find(|p| p.0 == i).unwrap().1;
++        let x = drag(&st, &sh, ctx, Island::Cpu, 1700.0);
++        assert_eq!(x, 1700.0);
++        // Nothing else moves, neither now nor when it is let go.
++        for step in 0..2 {
++            let v = with_held(&st, &sh, &mut ctx, None, (step == 0).then_some((Island::Cpu, x)));
++            assert!((place(&v, Island::Cpu).cx() - x).abs() <= 1.0);
++            for (i, r) in row.iter().filter(|p| p.0 != Island::Cpu) {
++                assert!((place(&v, *i).x - r.x).abs() <= 1.0, "{i:?} {step}");
++            }
++            (st.cfg.bar.places, st.cfg.bar.order) = drop(&st, &sh, ctx, (Island::Cpu, x));
++        }
++        assert_eq!(st.cfg.bar.order.last(), Some(&Island::Cpu), "the order is the one on the screen");
++        assert_eq!(st.cfg.bar.order.len(), row.len());
++        // A panel opens over it and stays on the screen, and one that is switched on later finds room.
++        let v = islands(&st, &sh, &mut ctx, Some((Island::Pill, (456.0, 700.0))));
++        assert_eq!(place(&v, Island::Pill).w, 456.0);
++        st.cfg.bar.order.push(Island::Network);
++        for w in [1920.0, 1366.0, 1080.0] {
++            let v = islands(&st, &sh, &mut screen(w, 900.0).0, None);
++            assert!(v.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.1), "{v:?}");
++            assert!(v[0].1.x >= MARGIN && v[v.len() - 1].1.right() <= w - MARGIN + 0.5, "{v:?}");
++        }
++        st.cfg.bar.order.pop();
++        // And back into a row.
++        st.cfg.bar.places.clear();
++        let v = islands(&st, &sh, &mut ctx, None);
++        assert!(v.windows(2).all(|p| (p[0].1.right() + GAP - p[1].1.x).abs() < 0.1));
++    }
+ }
 diff --git a/crates/shell/src/overlay.rs b/crates/shell/src/overlay.rs
-index aeaab42..470a1e7 100644
+index aeaab42..2b14ad8 100644
 --- a/crates/shell/src/overlay.rs
 +++ b/crates/shell/src/overlay.rs
 @@ -175,8 +175,13 @@ pub struct Overlay {
@@ -316,6 +932,24 @@ index aeaab42..470a1e7 100644
          };
          win::visible(show, true);
          win::visible(input, true);
+@@ -321,7 +327,7 @@ impl Overlay {
+         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
+         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
+         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what)?, views::size(st, &sh, self.ctx, &p.what))));
+-        let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
++        let mut places = layout::with_held(st, &sh, &mut self.ctx, grown, shown.held);
+         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
+         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
+             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
+@@ -333,7 +339,7 @@ impl Overlay {
+                 });
+             }
+         }
+-        if self.alone {
++        if self.alone && st.cfg.bar.places.is_empty() {
+             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
+                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
+             }
 @@ -401,6 +407,7 @@ impl Overlay {
  
          if first {
@@ -400,6 +1034,20 @@ index 4514b94..012b46b 100644
 +        assert_eq!(st.next_event().map(|e| e.1), Some("Standup"), "whichever is first");
 +    }
  }
+diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
+index c857878..1872fbd 100644
+--- a/crates/shell/src/views/settings.rs
++++ b/crates/shell/src/views/settings.rs
+@@ -261,6 +261,9 @@ fn rows(l: &mut List, p: Page) {
+             }
+             l.section(tr("Islands"));
+             l.note(tr("Drag islands along the bar to arrange them."));
++            if !cfg.bar.places.is_empty() {
++                l.button(tr("Reset the layout"), "", tr("Reset"), Act::Set(Rc::new(|c| c.bar.places.clear())));
++            }
+             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+                 let on = cfg.bar.order.contains(&i);
 diff --git a/crates/shell/src/win.rs b/crates/shell/src/win.rs
 index 64c71cb..08b266e 100644
 --- a/crates/shell/src/win.rs

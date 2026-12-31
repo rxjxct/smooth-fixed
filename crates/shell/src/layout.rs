@@ -4,9 +4,10 @@ use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{Edge, Island};
-use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
+use smooth_core::layout::{anywhere, fit_apps, grow, grow_over, row, snap, Item, Placed, Wish};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
@@ -16,6 +17,10 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
+    with_held(st, sh, ctx, grown, None)
+}
+/// The same while one of them is dragged along the bar, with its middle at a place.
+pub fn with_held(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>, held: Option<(Island, f32)>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
@@ -38,6 +43,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
     }
+    let all = items.clone();
     // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
     let corner = items.pop_if(|i| i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
     let mut placed = row(&items, ctx.w, GAP);
@@ -49,7 +55,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         }
         room
     });
-    if let Some((i, s)) = grown {
+    let free = held.is_some() || !st.cfg.bar.places.is_empty();
+    if free {
+        let row: Vec<_> = placed.iter().chain(&corner).copied().collect();
+        placed = anywhere(&wishes(&st.cfg.bar.places, &all, &row, held, ctx.w), held.map(|h| h.0), ctx.w, GAP, MARGIN);
+        if let Some((i, s)) = grown {
+            placed = grow_over(&placed, i, s.0, ctx.w, GAP, MARGIN);
+        }
+    } else if let Some((i, s)) = grown {
         // A panel stays over its island, and one from the side opens away from the pill.
         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
         let hold = match at.cmp(&mid) {
@@ -60,7 +73,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
     }
     // Like everything next to a panel, it leaves when there is no room for both.
-    placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
+    placed.extend(corner.filter(|c| !free && placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
     let place = |p: Placed<Island>| {
@@ -74,6 +87,40 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
     };
     placed.into_iter().map(place).collect()
+}
+
+/// Where each of them wants to be. Who has no place yet keeps the one in the `row`, or follows the one before.
+fn wishes(places: &BTreeMap<Island, f32>, all: &[Item<Island>], row: &[Placed<Island>], held: Option<(Island, f32)>, width: f32) -> Vec<Wish<Island>> {
+    let mut out: Vec<Wish<Island>> = vec![];
+    for i in all {
+        let in_row = row.iter().find(|p| p.kind == i.kind).map_or(width / 2.0, |p| p.x + p.w / 2.0);
+        let at = match (held, places.get(&i.kind), out.last()) {
+            (Some((k, x)), ..) if k == i.kind => x,
+            (_, Some(at), _) => at * width,
+            (_, None, Some(last)) if !places.is_empty() && i.kind != Island::ShowDesktop => last.at + (last.w + i.w) / 2.0 + GAP,
+            _ => in_row,
+        };
+        out.push(Wish { kind: i.kind, w: i.w, at });
+    }
+    out
+}
+/// Where the middle of an island goes that is dragged to `x`.
+pub fn drag(st: &State, sh: &Shared, mut ctx: Ctx, i: Island, x: f32) -> f32 {
+    let all = islands(st, sh, &mut ctx, None);
+    let w = all.iter().find(|p| p.0 == i).map_or(0.0, |p| p.1.w);
+    let others: Vec<_> = all.iter().filter(|p| p.0 != i).map(|(kind, r)| Placed { kind: *kind, x: r.x, w: r.w }).collect();
+    snap(x, w, &others, ctx.w, GAP, MARGIN)
+}
+/// It was let go there: from now on every island on this screen has a place of its own. The order follows, for the keyboard.
+pub fn drop(st: &State, sh: &Shared, mut ctx: Ctx, held: (Island, f32)) -> (BTreeMap<Island, f32>, Vec<Island>) {
+    let all = with_held(st, sh, &mut ctx, None, Some(held));
+    let (mut places, mut order) = (st.cfg.bar.places.clone(), st.cfg.bar.order.clone());
+    places.extend(all.iter().map(|(i, r)| (*i, r.cx() / ctx.w)));
+    let mut next = all.iter().map(|p| p.0);
+    for o in order.iter_mut().filter(|o| all.iter().any(|p| p.0 == **o)) {
+        *o = next.next().unwrap_or(*o);
+    }
+    (places, order)
 }
 
 /// Keep the whole row clear, even when a notification makes the pill taller.
@@ -248,5 +295,39 @@ mod tests {
             let r = at(&st, ctx, x, 767.0, (200.0, 300.0));
             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h);
         }
+    }
+    #[test]
+    fn an_island_stays_where_it_is_dropped() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let row = islands(&st, &sh, &mut ctx, None);
+        let place = |v: &[(Island, Rect)], i: Island| v.iter().find(|p| p.0 == i).unwrap().1;
+        let x = drag(&st, &sh, ctx, Island::Cpu, 1700.0);
+        assert_eq!(x, 1700.0);
+        // Nothing else moves, neither now nor when it is let go.
+        for step in 0..2 {
+            let v = with_held(&st, &sh, &mut ctx, None, (step == 0).then_some((Island::Cpu, x)));
+            assert!((place(&v, Island::Cpu).cx() - x).abs() <= 1.0);
+            for (i, r) in row.iter().filter(|p| p.0 != Island::Cpu) {
+                assert!((place(&v, *i).x - r.x).abs() <= 1.0, "{i:?} {step}");
+            }
+            (st.cfg.bar.places, st.cfg.bar.order) = drop(&st, &sh, ctx, (Island::Cpu, x));
+        }
+        assert_eq!(st.cfg.bar.order.last(), Some(&Island::Cpu), "the order is the one on the screen");
+        assert_eq!(st.cfg.bar.order.len(), row.len());
+        // A panel opens over it and stays on the screen, and one that is switched on later finds room.
+        let v = islands(&st, &sh, &mut ctx, Some((Island::Pill, (456.0, 700.0))));
+        assert_eq!(place(&v, Island::Pill).w, 456.0);
+        st.cfg.bar.order.push(Island::Network);
+        for w in [1920.0, 1366.0, 1080.0] {
+            let v = islands(&st, &sh, &mut screen(w, 900.0).0, None);
+            assert!(v.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.1), "{v:?}");
+            assert!(v[0].1.x >= MARGIN && v[v.len() - 1].1.right() <= w - MARGIN + 0.5, "{v:?}");
+        }
+        st.cfg.bar.order.pop();
+        // And back into a row.
+        st.cfg.bar.places.clear();
+        let v = islands(&st, &sh, &mut ctx, None);
+        assert!(v.windows(2).all(|p| (p[0].1.right() + GAP - p[1].1.x).abs() < 0.1));
     }
 }
