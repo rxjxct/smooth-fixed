@@ -622,6 +622,11 @@ pub fn cursor_confined() -> bool {
         GetClipCursor(&mut r).is_ok() && (r.right - r.left < GetSystemMetrics(SM_CXVIRTUALSCREEN) || r.bottom - r.top < GetSystemMetrics(SM_CYVIRTUALSCREEN))
     }
 }
+/// Does the program in front hide the pointer, as games do that turn the view with it?
+pub fn cursor_hidden() -> bool {
+    let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut c).is_ok() && c.flags == CURSORINFO_FLAGS(0) }
+}
 /// Let the pointer go everywhere.
 pub fn free_cursor() {
     let _ = unsafe { ClipCursor(None) };

@@ -463,6 +463,12 @@ pub fn peek(target: Option<(isize, isize)>) -> bool {
     }
 }
 
+/// The middle of a window, on the desktop.
+pub fn middle(h: isize) -> (i32, i32) {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(hwnd(h), &mut r) };
+    ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+}
 pub fn minimize(h: isize) {
     unsafe {
         // A program that runs as administrator does not take this from us, but it does take the command of its own menu.

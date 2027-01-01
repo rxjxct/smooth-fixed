@@ -1,9 +1,9 @@
 //! Does the game behind a panel go on holding the pointer?
 
 /// How many looks find it held before nothing but sending the game away helps. Most let go within one or two pictures.
-const CONFINED: u32 = 30;
+const CONFINED: u32 = 12;
 /// How often it jumps back into the middle of the game.
-const RETURNS: u32 = 6;
+const RETURNS: u32 = 4;
 
 /// Looks at the pointer, again and again. Some games keep it on their screen, others put it back into their middle.
 #[derive(Clone, Copy, Debug, Default)]
@@ -32,7 +32,7 @@ mod tests {
     fn a_game_that_lets_go_is_left_alone() {
         let mut h = Hold::default();
         // It notices a little late, and then the pointer rests, goes through the middle and to another screen.
-        assert!((0..10).all(|_| !h.look(true, MIDDLE, MIDDLE)));
+        assert!((0..8).all(|_| !h.look(true, MIDDLE, MIDDLE)));
         assert!((0..500).all(|_| !h.look(false, MIDDLE, MIDDLE)));
         assert!((0..2500).all(|x| !h.look(false, (x, 540), MIDDLE)));
         // Against the corner, over and over.

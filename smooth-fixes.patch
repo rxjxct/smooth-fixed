@@ -195,16 +195,16 @@ index 7a0c139..1b6e60c 100644
          c.bar.pins = Some(vec!["a".into()]);
 diff --git a/crates/core/src/hold.rs b/crates/core/src/hold.rs
 new file mode 100644
-index 0000000..d61c263
+index 0000000..f51bdc4
 --- /dev/null
 +++ b/crates/core/src/hold.rs
 @@ -0,0 +1,48 @@
 +//! Does the game behind a panel go on holding the pointer?
 +
 +/// How many looks find it held before nothing but sending the game away helps. Most let go within one or two pictures.
-+const CONFINED: u32 = 30;
++const CONFINED: u32 = 12;
 +/// How often it jumps back into the middle of the game.
-+const RETURNS: u32 = 6;
++const RETURNS: u32 = 4;
 +
 +/// Looks at the pointer, again and again. Some games keep it on their screen, others put it back into their middle.
 +#[derive(Clone, Copy, Debug, Default)]
@@ -233,7 +233,7 @@ index 0000000..d61c263
 +    fn a_game_that_lets_go_is_left_alone() {
 +        let mut h = Hold::default();
 +        // It notices a little late, and then the pointer rests, goes through the middle and to another screen.
-+        assert!((0..10).all(|_| !h.look(true, MIDDLE, MIDDLE)));
++        assert!((0..8).all(|_| !h.look(true, MIDDLE, MIDDLE)));
 +        assert!((0..500).all(|_| !h.look(false, MIDDLE, MIDDLE)));
 +        assert!((0..2500).all(|x| !h.look(false, (x, 540), MIDDLE)));
 +        // Against the corner, over and over.
@@ -413,30 +413,36 @@ index c388116..7cb1e45 100644
                      }
                      Cmd::Chime => {
                          if v.GetMute().is_ok_and(|m| !m.as_bool()) {
-diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
-index e4a0142..9f14720 100644
---- a/crates/shell/src/app.rs
-+++ b/crates/shell/src/app.rs
-@@ -54,6 +54,18 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
+diff --git a/crates/platform/src/wins.rs b/crates/platform/src/wins.rs
+index 7d9e3b8..b853dbf 100644
+--- a/crates/platform/src/wins.rs
++++ b/crates/platform/src/wins.rs
+@@ -463,6 +463,12 @@ pub fn peek(target: Option<(isize, isize)>) -> bool {
      }
  }
  
-+/// Getting the keyboard and the pointer from a game.
-+#[derive(Default)]
-+struct Loose {
-+    /// We have had the keyboard. Once it is gone, the pointer is the game's again.
-+    front: bool,
-+    tries: u32,
-+    right: Option<keys::Right>,
-+    hold: smooth_core::hold::Hold,
-+    /// The game had to go.
-+    sent: bool,
++/// The middle of a window, on the desktop.
++pub fn middle(h: isize) -> (i32, i32) {
++    let mut r = RECT::default();
++    let _ = unsafe { GetWindowRect(hwnd(h), &mut r) };
++    ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
 +}
-+
- /// Things that happen at a time.
- #[derive(Clone, Copy, Debug, PartialEq, Eq)]
- pub enum Tick {
-@@ -102,6 +114,8 @@ pub enum Tick {
+ pub fn minimize(h: isize) {
+     unsafe {
+         // A program that runs as administrator does not take this from us, but it does take the command of its own menu.
+diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
+index e4a0142..dd4ad69 100644
+--- a/crates/shell/src/app.rs
++++ b/crates/shell/src/app.rs
+@@ -3,6 +3,7 @@
+ use crate::ask::Audience;
+ use crate::icons::FACE;
+ use crate::jobs::{self, Link, Loader, Msg};
++use crate::loose::Loose;
+ use crate::overlay::{floats, in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+ use crate::state::*;
+ use crate::surface::{Place, Poke, LEAP};
+@@ -102,6 +103,8 @@ pub enum Tick {
      /// What was plugged in has had time to get its letter.
      Drives,
      Reveal,
@@ -445,7 +451,7 @@ index e4a0142..9f14720 100644
      /// A finger has rested long enough to mean the right button.
      Hold,
      /// Is the window on the pointer still wanted there?
-@@ -305,6 +319,8 @@ pub struct App {
+@@ -305,6 +308,8 @@ pub struct App {
      pub last: (i32, i32),
      /// Cursor position when the switcher opened; hover selection waits until it moves.
      pub switch_cursor: Option<(i32, i32)>,
@@ -454,7 +460,7 @@ index e4a0142..9f14720 100644
      /// Where and when a click opened the panel.
      pub opened: Option<((i32, i32), Instant)>,
      /// The screen the windows to choose from were gathered for.
-@@ -506,6 +522,7 @@ impl App {
+@@ -506,6 +511,7 @@ impl App {
              pointer: None,
              last: (0, 0),
              switch_cursor: None,
@@ -462,7 +468,7 @@ index e4a0142..9f14720 100644
              opened: None,
              switch_on: 0,
              finger: None,
-@@ -1030,6 +1047,7 @@ impl App {
+@@ -1030,6 +1036,7 @@ impl App {
                      self.close(false);
                  }
              }
@@ -470,17 +476,18 @@ index e4a0142..9f14720 100644
              Tick::Reveal => {
                  // A window may have come into the corner by now.
                  self.look_around();
-@@ -2728,7 +2746,8 @@ impl App {
+@@ -2728,7 +2735,9 @@ impl App {
          self.dirty |= topic::VIEW;
          // A game can keep recentering the pointer until it loses foreground focus.
          let switcher = what == What::Switcher;
 -        if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
-+        let over_game = self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined();
++        let over_game = self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined() || win::cursor_hidden();
++        let game = Some(wins::foreground()).filter(|h| *h != 0 && !self.screens.iter().any(|s| s.input == *h)).unwrap_or(if self.before != 0 { self.before } else { self.st.active });
 +        if !self.run.hands_off && (!switcher || over_game) {
              if let Some(h) = self.screen(monitor).map(|s| s.input) {
                  let front = wins::foreground();
                  if front != h {
-@@ -2740,11 +2759,18 @@ impl App {
+@@ -2740,11 +2749,18 @@ impl App {
                      // The click that opened it brought us forward already.
                      self.before = self.st.active;
                  }
@@ -495,42 +502,25 @@ index e4a0142..9f14720 100644
              }
 +            if over_game {
 +                // It may take a moment to notice, and hold the pointer once more until then.
-+                self.loose = Some(Loose::default());
-+                self.later(Tick::Loose, 15);
++                self.loose = Some(Loose::from(game));
++                self.later(Tick::Loose, crate::loose::EVERY);
 +            }
          }
      }
      /// Open by pointing: no keyboard, and it leaves with the pointer.
-@@ -2900,6 +2926,38 @@ impl App {
+@@ -2900,6 +2916,21 @@ impl App {
              s.vanish(self.game && !called && taken(&self.covered, s.m.id));
          }
      }
-+    /// See to it that a game lets go of the keyboard and of the pointer while a panel is open over it.
++    /// See to it that a game lets go of the keyboard and of the pointer.
 +    fn free_pointer(&mut self) {
-+        let (ours, game) = (self.in_front(), self.before);
 +        let Some(mut l) = self.loose.take() else { return };
-+        let Some(p) = self.shown.panel.as_ref().filter(|_| !self.soft && (ours || !l.front)) else { return };
-+        let (switcher, h) = (p.what == What::Switcher, self.screen(p.monitor).map(|s| s.input));
-+        l.front |= ours;
-+        // Windows may refuse the first time. Whoever else has come to the front meanwhile stays there.
-+        if let Some(h) = h.filter(|_| !ours && l.tries < 20 && [0, game].contains(&wins::foreground())) {
-+            l.tries += 1;
-+            l.right.get_or_insert_with(keys::Right::earn);
-+            win::focus(h);
++        let open = self.shown.panel.as_ref().filter(|_| !self.soft);
++        let panel = open.and_then(|p| Some((self.screen(p.monitor)?.input, p.what != What::Switcher)));
++        if l.look(panel, self.in_front()) {
++            self.loose = Some(l);
++            self.after(Tick::Loose, crate::loose::EVERY);
 +        }
-+        let confined = win::cursor_confined();
-+        if confined {
-+            win::free_cursor();
-+        }
-+        let middle = self.screen(wins::monitor_of(game)).map(|s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-+        if let Some(middle) = middle.filter(|_| !l.sent && !switcher && (self.game || wins::fullscreen(game).is_some())) {
-+            if l.hold.look(confined, util::cursor(), middle) {
-+                l.sent = true;
-+                wins::minimize(game);
-+            }
-+        }
-+        self.loose = Some(l);
-+        self.after(Tick::Loose, 15);
 +    }
 +    /// Does one of our bars have the keyboard?
 +    fn in_front(&self) -> bool {
@@ -870,6 +860,145 @@ index ab4c66f..91d5c82 100644
      fn from_right_to_left_the_bar_begins_on_the_right() {
          let sh = shared();
          let (mut ctx, mut st) = screen(1920.0, 1080.0);
+diff --git a/crates/shell/src/loose.rs b/crates/shell/src/loose.rs
+new file mode 100644
+index 0000000..9286df2
+--- /dev/null
++++ b/crates/shell/src/loose.rs
+@@ -0,0 +1,121 @@
++//! Getting the keyboard and the pointer from a game while a panel is open over it, and right after.
++use crate::win;
++use smooth_core::hold::Hold;
++use smooth_platform::{keys, util, wins};
++use std::time::{Duration, Instant};
++
++/// How often to look, in milliseconds.
++pub const EVERY: u64 = 15;
++/// How long a game is watched after the panel over it was closed.
++const AFTERWARDS: Duration = Duration::from_secs(3);
++/// Windows may refuse us the front the first time.
++const TRIES: u32 = 20;
++
++pub struct Loose {
++    /// The window that was in front. Later it can no longer be told from others: it may be in full screen, without a border or
++    /// in a window, and for Windows a game in full screen only is one while it is in front.
++    game: isize,
++    /// When the panel was open last. The game may hold the pointer once more after that.
++    open: Instant,
++    /// We have had the keyboard. Once it is gone, the pointer is the game's again.
++    front: bool,
++    tries: u32,
++    right: Option<keys::Right>,
++    hold: Hold,
++    /// The game had to go.
++    sent: bool,
++}
++impl Loose {
++    pub fn from(game: isize) -> Loose {
++        Loose { game, open: Instant::now(), front: false, tries: 0, right: None, hold: Hold::default(), sent: false }
++    }
++    /// One look. `panel`: our window with what is open, and whether the game may be sent away for it. `ours`: one of our bars has
++    /// the keyboard. Returns whether to go on.
++    pub fn look(&mut self, panel: Option<(isize, bool)>, ours: bool) -> bool {
++        let front = wins::foreground();
++        if panel.is_some() {
++            self.open = Instant::now();
++        }
++        // The game is in use again, or has not been under anything for a while.
++        if front == self.game && (self.front || panel.is_none()) || self.open.elapsed() > AFTERWARDS {
++            return false;
++        }
++        self.front |= ours;
++        let confined = win::cursor_confined();
++        if let Some((window, may_send)) = panel {
++            // Whoever else has come to the front meanwhile stays there.
++            if !self.front && self.tries < TRIES && [0, self.game].contains(&front) {
++                self.tries += 1;
++                self.right.get_or_insert_with(keys::Right::earn);
++                win::focus(window);
++            }
++            if may_send && !self.sent && self.hold.look(confined, util::cursor(), wins::middle(self.game)) {
++                self.sent = true;
++                wins::minimize(self.game);
++            }
++        }
++        if confined {
++            win::free_cursor();
++        }
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
++    use windows::core::w;
++    use windows::Win32::Foundation::RECT;
++    use windows::Win32::UI::WindowsAndMessaging::*;
++
++    static STOP: AtomicBool = AtomicBool::new(false);
++    static GAME: AtomicIsize = AtomicIsize::new(0);
++
++    fn pump() {
++        let mut m = MSG::default();
++        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
++            unsafe { DispatchMessageW(&m) };
++        }
++    }
++    /// A game that keeps the pointer whatever happens, until it is minimised.
++    fn game() {
++        unsafe {
++            let style = WS_POPUP | WS_VISIBLE | WS_MINIMIZEBOX;
++            let h = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("A game"), style, 0, 0, 800, 600, None, None, None, None).unwrap();
++            let _ = SetForegroundWindow(h);
++            GAME.store(h.0 as isize, Relaxed);
++            while !STOP.load(Relaxed) {
++                pump();
++                if !IsIconic(h).as_bool() {
++                    let _ = ClipCursor(Some(&RECT { left: 0, top: 0, right: 700, bottom: 500 }));
++                }
++                std::thread::sleep(Duration::from_millis(7));
++            }
++        }
++    }
++    #[test]
++    fn a_game_that_never_lets_go_has_to_go() {
++        let t = std::thread::spawn(game);
++        while GAME.load(Relaxed) == 0 {
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        std::thread::sleep(Duration::from_millis(50));
++        let game = GAME.load(Relaxed);
++        assert!(win::cursor_confined());
++        win::register().unwrap();
++        let (_show, ours) = win::pair(0, 0, 800, 600).unwrap();
++        win::visible(ours, true);
++        let mut l = Loose::from(game);
++        for _ in 0..60 {
++            pump();
++            assert!(l.look(Some((ours, true)), wins::foreground() == ours));
++            std::thread::sleep(Duration::from_millis(EVERY));
++        }
++        let (gone, held) = (wins::minimized(game), win::cursor_confined());
++        STOP.store(true, Relaxed);
++        t.join().unwrap();
++        win::free_cursor();
++        assert!(gone && !held && wins::foreground() != game);
++    }
++}
+diff --git a/crates/shell/src/main.rs b/crates/shell/src/main.rs
+index e8ee0ed..ec95285 100644
+--- a/crates/shell/src/main.rs
++++ b/crates/shell/src/main.rs
+@@ -10,6 +10,7 @@ mod input;
+ mod install;
+ mod jobs;
+ mod layout;
++mod loose;
+ mod overlay;
+ mod pick;
+ mod render;
 diff --git a/crates/shell/src/overlay.rs b/crates/shell/src/overlay.rs
 index c4e9e15..eca5d7b 100644
 --- a/crates/shell/src/overlay.rs
@@ -1075,10 +1204,20 @@ index 3bfa57a..cc5fc56 100644
 +    }
  }
 diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-index 5ef7dd4..1e8b82d 100644
+index 5ef7dd4..328e51b 100644
 --- a/crates/shell/src/views/settings.rs
 +++ b/crates/shell/src/views/settings.rs
-@@ -381,6 +381,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
+@@ -21,6 +21,9 @@ const NAV: f32 = 216.0;
+ const ROW_PAD: f32 = 16.0;
+ const ROW_RADIUS: f32 = 14.0;
+ 
++/// Which build of this modified copy it is, so that it can be told from the ones before.
++const FIX: u32 = 4;
++
+ fn page(p: Page) -> (char, &'static str) {
+     match p {
+         Page::General => (g::SETTINGS, tr("General")),
+@@ -381,6 +384,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
          ],
          Page::Islands => &[
              "bar.order",
@@ -1086,14 +1225,28 @@ index 5ef7dd4..1e8b82d 100644
              "bar.left",
              "bar.right",
              "bar.meters",
+@@ -1364,7 +1368,7 @@ fn about(l: &mut List) {
+     let cfg = &st.cfg;
+     l.section(smooth_core::APP);
+     let u = &st.update;
+-    let title = format!("{} {}", tr("Version"), Version::own());
++    let title = format!("{} {} · fix {FIX}", tr("Version"), Version::own());
+     let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
+     match (&u.stage, u.newer()) {
+         (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
 diff --git a/crates/shell/src/win.rs b/crates/shell/src/win.rs
-index b3dbb5a..708f15f 100644
+index b3dbb5a..2318d99 100644
 --- a/crates/shell/src/win.rs
 +++ b/crates/shell/src/win.rs
-@@ -622,9 +622,13 @@ pub fn cursor_confined() -> bool {
+@@ -622,9 +622,18 @@ pub fn cursor_confined() -> bool {
          GetClipCursor(&mut r).is_ok() && (r.right - r.left < GetSystemMetrics(SM_CXVIRTUALSCREEN) || r.bottom - r.top < GetSystemMetrics(SM_CYVIRTUALSCREEN))
      }
  }
++/// Does the program in front hide the pointer, as games do that turn the view with it?
++pub fn cursor_hidden() -> bool {
++    let mut c = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
++    unsafe { GetCursorInfo(&mut c).is_ok() && c.flags == CURSORINFO_FLAGS(0) }
++}
 +/// Let the pointer go everywhere.
 +pub fn free_cursor() {
 +    let _ = unsafe { ClipCursor(None) };
@@ -1105,7 +1258,7 @@ index b3dbb5a..708f15f 100644
          if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
              SetCursor(Some(arrow));
          }
-@@ -634,6 +638,10 @@ pub fn release_cursor() {
+@@ -634,6 +643,10 @@ pub fn release_cursor() {
  pub fn focus(h: isize) {
      unsafe {
          smooth_platform::util::foreground(hwnd(h));
@@ -1116,7 +1269,7 @@ index b3dbb5a..708f15f 100644
          let _ = SetFocus(Some(hwnd(h)));
      }
  }
-@@ -711,6 +719,10 @@ unsafe fn ime_cursor(c: HIMC, text: &str) -> usize {
+@@ -711,6 +724,10 @@ unsafe fn ime_cursor(c: HIMC, text: &str) -> usize {
          utf16_to_char_offset(text, pos as usize)
      }
  }
@@ -1127,7 +1280,7 @@ index b3dbb5a..708f15f 100644
  /// Tell the input method where the caret is, so its candidate window opens next to it.
  pub fn caret(h: isize, x: i32, y: i32, height: i32) {
      unsafe {
-@@ -753,6 +765,16 @@ pub fn call(c: Call) -> Option<u32> {
+@@ -753,6 +770,16 @@ pub fn call(c: Call) -> Option<u32> {
  mod tests {
      use super::*;
      #[test]
@@ -1145,7 +1298,7 @@ index b3dbb5a..708f15f 100644
          let icon = [-640, 50, -610, 80];
          aim(vec![(10, icon)]);
 diff --git a/docs/DESIGN.md b/docs/DESIGN.md
-index dd87c74..1c783b9 100644
+index dd87c74..97b5653 100644
 --- a/docs/DESIGN.md
 +++ b/docs/DESIGN.md
 @@ -156,6 +156,10 @@ Start, whatever we do. But it also tells everybody which window comes to the fro
@@ -1153,7 +1306,7 @@ index dd87c74..1c783b9 100644
  ours was open already, the key was meant to close it, and it stays closed. Win+E and the like, and Alt+Tab, are left to Windows there.
  
 +Many games keep the pointer on their screen. What opens over one frees it, and looks again while it is open and has the keyboard, because some games
-+take it back before they notice that they are not in front any more (`App::free_pointer`). Windows may also refuse us the front, and then the game goes on as
++take it back before they notice that they are not in front any more (`shell/loose.rs`). Windows may also refuse us the front, and then the game goes on as
 +if nothing had happened, so that is tried again. A game that still does not let go (`core::hold`) is minimised; closing the panel brings it back.
 +
  Who wants the Start menu of Windows can have it. Then the hook leaves Win alone and Ctrl+Esc to Windows, nothing is closed any more, and our button

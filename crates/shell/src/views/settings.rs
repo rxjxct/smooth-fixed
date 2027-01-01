@@ -21,6 +21,9 @@ const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
 
+/// Which build of this modified copy it is, so that it can be told from the ones before.
+const FIX: u32 = 4;
+
 fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
@@ -1365,7 +1368,7 @@ fn about(l: &mut List) {
     let cfg = &st.cfg;
     l.section(smooth_core::APP);
     let u = &st.update;
-    let title = format!("{} {}", tr("Version"), Version::own());
+    let title = format!("{} {} · fix {FIX}", tr("Version"), Version::own());
     let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
     match (&u.stage, u.newer()) {
         (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),

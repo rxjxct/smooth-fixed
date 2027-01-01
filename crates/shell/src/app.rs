@@ -3,6 +3,7 @@
 use crate::ask::Audience;
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg};
+use crate::loose::Loose;
 use crate::overlay::{floats, in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
@@ -52,18 +53,6 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
         _ if game => Some(5000),
         _ => Some(2000),
     }
-}
-
-/// Getting the keyboard and the pointer from a game.
-#[derive(Default)]
-struct Loose {
-    /// We have had the keyboard. Once it is gone, the pointer is the game's again.
-    front: bool,
-    tries: u32,
-    right: Option<keys::Right>,
-    hold: smooth_core::hold::Hold,
-    /// The game had to go.
-    sent: bool,
 }
 
 /// Things that happen at a time.
@@ -2746,7 +2735,8 @@ impl App {
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
-        let over_game = self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined();
+        let over_game = self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined() || win::cursor_hidden();
+        let game = Some(wins::foreground()).filter(|h| *h != 0 && !self.screens.iter().any(|s| s.input == *h)).unwrap_or(if self.before != 0 { self.before } else { self.st.active });
         if !self.run.hands_off && (!switcher || over_game) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
@@ -2768,8 +2758,8 @@ impl App {
             }
             if over_game {
                 // It may take a moment to notice, and hold the pointer once more until then.
-                self.loose = Some(Loose::default());
-                self.later(Tick::Loose, 15);
+                self.loose = Some(Loose::from(game));
+                self.later(Tick::Loose, crate::loose::EVERY);
             }
         }
     }
@@ -2926,32 +2916,15 @@ impl App {
             s.vanish(self.game && !called && taken(&self.covered, s.m.id));
         }
     }
-    /// See to it that a game lets go of the keyboard and of the pointer while a panel is open over it.
+    /// See to it that a game lets go of the keyboard and of the pointer.
     fn free_pointer(&mut self) {
-        let (ours, game) = (self.in_front(), self.before);
         let Some(mut l) = self.loose.take() else { return };
-        let Some(p) = self.shown.panel.as_ref().filter(|_| !self.soft && (ours || !l.front)) else { return };
-        let (switcher, h) = (p.what == What::Switcher, self.screen(p.monitor).map(|s| s.input));
-        l.front |= ours;
-        // Windows may refuse the first time. Whoever else has come to the front meanwhile stays there.
-        if let Some(h) = h.filter(|_| !ours && l.tries < 20 && [0, game].contains(&wins::foreground())) {
-            l.tries += 1;
-            l.right.get_or_insert_with(keys::Right::earn);
-            win::focus(h);
+        let open = self.shown.panel.as_ref().filter(|_| !self.soft);
+        let panel = open.and_then(|p| Some((self.screen(p.monitor)?.input, p.what != What::Switcher)));
+        if l.look(panel, self.in_front()) {
+            self.loose = Some(l);
+            self.after(Tick::Loose, crate::loose::EVERY);
         }
-        let confined = win::cursor_confined();
-        if confined {
-            win::free_cursor();
-        }
-        let middle = self.screen(wins::monitor_of(game)).map(|s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        if let Some(middle) = middle.filter(|_| !l.sent && !switcher && (self.game || wins::fullscreen(game).is_some())) {
-            if l.hold.look(confined, util::cursor(), middle) {
-                l.sent = true;
-                wins::minimize(game);
-            }
-        }
-        self.loose = Some(l);
-        self.after(Tick::Loose, 15);
     }
     /// Does one of our bars have the keyboard?
     fn in_front(&self) -> bool {
