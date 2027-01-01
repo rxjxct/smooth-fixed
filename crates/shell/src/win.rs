@@ -638,6 +638,10 @@ pub fn release_cursor() {
 pub fn focus(h: isize) {
     unsafe {
         smooth_platform::util::foreground(hwnd(h));
+        if GetForegroundWindow() != hwnd(h) {
+            // Windows says that it took our input even when a game has kept us from sending any. Then it goes the way of Alt+Tab.
+            SwitchToThisWindow(hwnd(h), true);
+        }
         let _ = SetFocus(Some(hwnd(h)));
     }
 }

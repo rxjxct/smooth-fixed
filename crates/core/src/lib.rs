@@ -19,6 +19,7 @@ pub mod finger;
 pub mod flow;
 pub mod gpu;
 pub mod habits;
+pub mod hold;
 pub mod hush;
 pub mod i18n;
 pub mod ics;

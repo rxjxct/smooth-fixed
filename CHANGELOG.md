@@ -13,6 +13,7 @@ those who use Smooth: what they will notice, in plain words.
 ### Fixed
 
 - Start, and everything else that opens over a game, lets the pointer go to your other screens. Only Alt+Tab did so until now.
+  A game that holds on to it all the same is minimized, and comes back when you close Start.
 - An island is no longer squeezed or beside its place after the screens were off.
 - Letters typed with AltGr no longer count as a shortcut with Ctrl.
 - Turning the volume down no longer ends the silence.

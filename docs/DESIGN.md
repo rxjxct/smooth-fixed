@@ -157,7 +157,8 @@ command its button has, and ours opens (`shell/start.rs`). While theirs is open,
 ours was open already, the key was meant to close it, and it stays closed. Win+E and the like, and Alt+Tab, are left to Windows there.
 
 Many games keep the pointer on their screen. What opens over one frees it, and looks again while it is open and has the keyboard, because some games
-take it back before they notice that they are not in front any more (`Tick::Loose`).
+take it back before they notice that they are not in front any more (`App::free_pointer`). Windows may also refuse us the front, and then the game goes on as
+if nothing had happened, so that is tried again. A game that still does not let go (`core::hold`) is minimised; closing the panel brings it back.
 
 Who wants the Start menu of Windows can have it. Then the hook leaves Win alone and Ctrl+Esc to Windows, nothing is closed any more, and our button
 presses Ctrl+Esc: a hidden taskbar may not listen to its own command.

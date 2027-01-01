@@ -54,6 +54,18 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
     }
 }
 
+/// Getting the keyboard and the pointer from a game.
+#[derive(Default)]
+struct Loose {
+    /// We have had the keyboard. Once it is gone, the pointer is the game's again.
+    front: bool,
+    tries: u32,
+    right: Option<keys::Right>,
+    hold: smooth_core::hold::Hold,
+    /// The game had to go.
+    sent: bool,
+}
+
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
@@ -307,8 +319,8 @@ pub struct App {
     pub last: (i32, i32),
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
-    /// The panel over a game has had the keyboard. Once it is gone, the pointer is the game's again.
-    loose: bool,
+    /// While a panel is open over a game.
+    loose: Option<Loose>,
     /// Where and when a click opened the panel.
     pub opened: Option<((i32, i32), Instant)>,
     /// The screen the windows to choose from were gathered for.
@@ -510,7 +522,7 @@ impl App {
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
-            loose: false,
+            loose: None,
             opened: None,
             switch_on: 0,
             finger: None,
@@ -1035,17 +1047,7 @@ impl App {
                     self.close(false);
                 }
             }
-            Tick::Loose => {
-                let ours = self.in_front();
-                if self.shown.panel.is_some() && !self.soft && (ours || !self.loose) {
-                    self.loose |= ours;
-                    let held = win::cursor_confined();
-                    if held {
-                        win::free_cursor();
-                    }
-                    self.after(Tick::Loose, if held { 15 } else { 100 });
-                }
-            }
+            Tick::Loose => self.free_pointer(),
             Tick::Reveal => {
                 // A window may have come into the corner by now.
                 self.look_around();
@@ -2766,7 +2768,7 @@ impl App {
             }
             if over_game {
                 // It may take a moment to notice, and hold the pointer once more until then.
-                self.loose = false;
+                self.loose = Some(Loose::default());
                 self.later(Tick::Loose, 15);
             }
         }
@@ -2923,6 +2925,33 @@ impl App {
             let called = !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.monitor == s.m.id);
             s.vanish(self.game && !called && taken(&self.covered, s.m.id));
         }
+    }
+    /// See to it that a game lets go of the keyboard and of the pointer while a panel is open over it.
+    fn free_pointer(&mut self) {
+        let (ours, game) = (self.in_front(), self.before);
+        let Some(mut l) = self.loose.take() else { return };
+        let Some(p) = self.shown.panel.as_ref().filter(|_| !self.soft && (ours || !l.front)) else { return };
+        let (switcher, h) = (p.what == What::Switcher, self.screen(p.monitor).map(|s| s.input));
+        l.front |= ours;
+        // Windows may refuse the first time. Whoever else has come to the front meanwhile stays there.
+        if let Some(h) = h.filter(|_| !ours && l.tries < 20 && [0, game].contains(&wins::foreground())) {
+            l.tries += 1;
+            l.right.get_or_insert_with(keys::Right::earn);
+            win::focus(h);
+        }
+        let confined = win::cursor_confined();
+        if confined {
+            win::free_cursor();
+        }
+        let middle = self.screen(wins::monitor_of(game)).map(|s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
+        if let Some(middle) = middle.filter(|_| !l.sent && !switcher && (self.game || wins::fullscreen(game).is_some())) {
+            if l.hold.look(confined, util::cursor(), middle) {
+                l.sent = true;
+                wins::minimize(game);
+            }
+        }
+        self.loose = Some(l);
+        self.after(Tick::Loose, 15);
     }
     /// Does one of our bars have the keyboard?
     fn in_front(&self) -> bool {
