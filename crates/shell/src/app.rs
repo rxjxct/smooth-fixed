@@ -102,6 +102,8 @@ pub enum Tick {
     /// What was plugged in has had time to get its letter.
     Drives,
     Reveal,
+    /// Does the game behind a panel hold the pointer again?
+    Loose,
     /// A finger has rested long enough to mean the right button.
     Hold,
     /// Is the window on the pointer still wanted there?
@@ -305,6 +307,8 @@ pub struct App {
     pub last: (i32, i32),
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
+    /// The panel over a game has had the keyboard. Once it is gone, the pointer is the game's again.
+    loose: bool,
     /// Where and when a click opened the panel.
     pub opened: Option<((i32, i32), Instant)>,
     /// The screen the windows to choose from were gathered for.
@@ -506,6 +510,7 @@ impl App {
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
+            loose: false,
             opened: None,
             switch_on: 0,
             finger: None,
@@ -1028,6 +1033,17 @@ impl App {
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
+                }
+            }
+            Tick::Loose => {
+                let ours = self.in_front();
+                if self.shown.panel.is_some() && !self.soft && (ours || !self.loose) {
+                    self.loose |= ours;
+                    let held = win::cursor_confined();
+                    if held {
+                        win::free_cursor();
+                    }
+                    self.after(Tick::Loose, if held { 15 } else { 100 });
                 }
             }
             Tick::Reveal => {
@@ -2728,7 +2744,8 @@ impl App {
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
-        if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
+        let over_game = self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined();
+        if !self.run.hands_off && (!switcher || over_game) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
@@ -2740,10 +2757,17 @@ impl App {
                     // The click that opened it brought us forward already.
                     self.before = self.st.active;
                 }
-                if switcher && wins::foreground() == h {
+                if over_game && (!switcher || wins::foreground() == h) {
                     win::release_cursor();
-                    self.switch_cursor = Some(self.pointer());
+                    if switcher {
+                        self.switch_cursor = Some(self.pointer());
+                    }
                 }
+            }
+            if over_game {
+                // It may take a moment to notice, and hold the pointer once more until then.
+                self.loose = false;
+                self.later(Tick::Loose, 15);
             }
         }
     }
@@ -2899,6 +2923,11 @@ impl App {
             let called = !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.monitor == s.m.id);
             s.vanish(self.game && !called && taken(&self.covered, s.m.id));
         }
+    }
+    /// Does one of our bars have the keyboard?
+    fn in_front(&self) -> bool {
+        let front = wins::foreground();
+        self.screens.iter().any(|s| s.input == front)
     }
     /// Return the keyboard to whoever had it, if it is still with us.
     fn hand_back(&mut self) {

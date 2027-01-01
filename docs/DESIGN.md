@@ -156,6 +156,9 @@ Start, whatever we do. But it also tells everybody which window comes to the fro
 command its button has, and ours opens (`shell/start.rs`). While theirs is open, Windows gives the keyboard to nobody else, so it has to go first. If
 ours was open already, the key was meant to close it, and it stays closed. Win+E and the like, and Alt+Tab, are left to Windows there.
 
+Many games keep the pointer on their screen. What opens over one frees it, and looks again while it is open and has the keyboard, because some games
+take it back before they notice that they are not in front any more (`Tick::Loose`).
+
 Who wants the Start menu of Windows can have it. Then the hook leaves Win alone and Ctrl+Esc to Windows, nothing is closed any more, and our button
 presses Ctrl+Esc: a hidden taskbar may not listen to its own command.
 

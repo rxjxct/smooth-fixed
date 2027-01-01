@@ -622,9 +622,13 @@ pub fn cursor_confined() -> bool {
         GetClipCursor(&mut r).is_ok() && (r.right - r.left < GetSystemMetrics(SM_CXVIRTUALSCREEN) || r.bottom - r.top < GetSystemMetrics(SM_CYVIRTUALSCREEN))
     }
 }
+/// Let the pointer go everywhere.
+pub fn free_cursor() {
+    let _ = unsafe { ClipCursor(None) };
+}
 pub fn release_cursor() {
+    free_cursor();
     unsafe {
-        let _ = ClipCursor(None);
         if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
             SetCursor(Some(arrow));
         }
@@ -756,6 +760,16 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pointer_that_is_held_can_be_freed() {
+        free_cursor();
+        assert!(!cursor_confined());
+        let game = RECT { left: 10, top: 10, right: 300, bottom: 200 };
+        unsafe { ClipCursor(Some(&game)) }.unwrap();
+        assert!(cursor_confined());
+        free_cursor();
+        assert!(!cursor_confined());
+    }
     #[test]
     fn a_window_goes_to_its_icon() {
         let icon = [-640, 50, -610, 80];
